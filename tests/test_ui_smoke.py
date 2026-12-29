@@ -184,3 +184,137 @@ def test_move_resolution_dialog_smoke(tmp_path: Path) -> None:
         assert dlg.chosen_actions[moved_items[0].rel_path] == "move_right_to_left_path"
     finally:
         dlg.close()
+
+
+def test_selective_tree_dual_pane_and_select_all(tmp_path: Path) -> None:
+    _get_app()
+    left = tmp_path / "SRC_DISK"
+    right = tmp_path / "DST_DISK"
+    (left / "L_only_dir").mkdir(parents=True)
+    (left / "L_only_dir" / "a.txt").write_text("hello", encoding="utf-8")
+    (left / "L_file.txt").write_text("world", encoding="utf-8")
+
+    (right / "R_target" / "sub").mkdir(parents=True)
+    (right / "R_other").mkdir(parents=True)
+    (right / "R_ignored_file.txt").write_text("ignore me in dir picker", encoding="utf-8")
+
+    left_cfg = EndpointConfig(path=str(left), target_kind="directory")
+    right_cfg = EndpointConfig(path=str(right), target_kind="directory")
+
+    # 1. Left -> Right: Left checks source content; Right picks/creates destination dir
+    dlg = SelectiveTreeDialog(
+        left_cfg=left_cfg,
+        right_cfg=right_cfg,
+        initial_selected=[],
+        strategy="backup_left_to_right",
+    )
+    try:
+        left_names = [
+            dlg.left_pane.tree.topLevelItem(i).text(0)
+            for i in range(dlg.left_pane.tree.topLevelItemCount())
+        ]
+        assert sorted(left_names) == ["L_file.txt", "L_only_dir"]
+        assert "R_target" not in left_names
+        assert "R_other" not in left_names
+
+        right_root = dlg.right_pane.tree.topLevelItem(0)
+        assert right_root is not None
+        right_dir_names = [
+            right_root.child(i).text(0) for i in range(right_root.childCount())
+        ]
+        assert sorted(right_dir_names) == ["R_other", "R_target"]
+        assert "L_only_dir" not in right_dir_names
+        assert "R_ignored_file.txt" not in right_dir_names
+
+        # Click framed tri-state Select-All checkbox -> Checked (all selected)
+        sa = dlg.select_all_checkbox
+        assert sa.checkState() == Qt.CheckState.Unchecked
+        sa.click()
+        assert sa.checkState() == Qt.CheckState.Checked
+        assert sorted(dlg.get_selected_paths()) == ["L_file.txt", "L_only_dir"]
+
+        # Uncheck one item -> Select-All becomes PartiallyChecked
+        first_node = dlg.left_pane.tree.topLevelItem(0)
+        assert first_node is not None
+        first_node.setCheckState(0, Qt.CheckState.Unchecked)
+        assert sa.checkState() == Qt.CheckState.PartiallyChecked
+
+        # Click Select-All from PartiallyChecked -> Checked again
+        sa.click()
+        assert sa.checkState() == Qt.CheckState.Checked
+        assert sorted(dlg.get_selected_paths()) == ["L_file.txt", "L_only_dir"]
+
+        # Click Select-All from Checked -> Unchecked (none selected)
+        sa.click()
+        assert sa.checkState() == Qt.CheckState.Unchecked
+        assert dlg.get_selected_paths() == []
+
+        # Re-select all for confirm check, pick R_target, and create subfolder via SyncEndpoint
+        sa.click()
+        r_target_path = str(right / "R_target")
+        assert dlg.target_pane is not None
+        assert dlg.target_pane.select_path(r_target_path)
+        assert dlg.target_pane.selected_path == r_target_path
+
+        created_path = dlg.target_pane.create_subfolder("新备份目录")
+        assert created_path == str(right / "R_target" / "新备份目录")
+        assert (right / "R_target" / "新备份目录").is_dir()
+
+        dlg._on_confirm()
+        assert dlg.right_target_path == str(right / "R_target" / "新备份目录")
+        assert dlg.right_target_kind == "directory"
+        assert sorted(dlg.selected_paths) == ["L_file.txt", "L_only_dir"]
+    finally:
+        dlg.close()
+
+    # 2. Right -> Left: roles swap cleanly
+    dlg_rl = SelectiveTreeDialog(
+        left_cfg=left_cfg,
+        right_cfg=right_cfg,
+        initial_selected=[],
+        strategy="backup_right_to_left",
+    )
+    try:
+        assert dlg_rl.source_pane is dlg_rl.right_pane
+        assert dlg_rl.target_pane is dlg_rl.left_pane
+        dlg_rl.select_all_checkbox.click()
+        assert sorted(dlg_rl.get_selected_paths()) == [
+            "R_ignored_file.txt",
+            "R_other",
+            "R_target",
+        ]
+        assert dlg_rl.target_pane is not None
+        assert dlg_rl.target_pane.select_path(str(left / "L_only_dir"))
+        dlg_rl._on_confirm()
+        assert dlg_rl.left_target_path == str(left / "L_only_dir")
+        assert dlg_rl.left_target_kind == "directory"
+    finally:
+        dlg_rl.close()
+
+    # 3. Bidirectional: both panes display independently with their own Select-All checkboxes
+    dlg_bi = SelectiveTreeDialog(
+        left_cfg=left_cfg,
+        right_cfg=right_cfg,
+        initial_selected=[],
+        strategy="bidirectional_merge",
+    )
+    try:
+        assert dlg_bi.target_pane is None
+        bi_left = [
+            dlg_bi.left_pane.tree.topLevelItem(i).text(0)
+            for i in range(dlg_bi.left_pane.tree.topLevelItemCount())
+        ]
+        bi_right = [
+            dlg_bi.right_pane.tree.topLevelItem(i).text(0)
+            for i in range(dlg_bi.right_pane.tree.topLevelItemCount())
+        ]
+        assert sorted(bi_left) == ["L_file.txt", "L_only_dir"]
+        assert sorted(bi_right) == ["R_ignored_file.txt", "R_other", "R_target"]
+
+        dlg_bi.left_pane.tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Checked)
+        dlg_bi.right_pane.tree.topLevelItem(0).setCheckState(0, Qt.CheckState.Checked)
+        combined = dlg_bi.get_selected_paths()
+        assert dlg_bi.left_pane.tree.topLevelItem(0).text(0) in combined
+        assert dlg_bi.right_pane.tree.topLevelItem(0).text(0) in combined
+    finally:
+        dlg_bi.close()

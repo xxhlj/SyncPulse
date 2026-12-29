@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - 2026-12-29
 
 ### Added
+- Independent dual-pane selective sync & destination directory picker (`SelectiveTreeDialog`):
+  - Completely separates Left and Right trees (removed merged single-tree `"所在端"` view).
+  - Adapts pane roles to sync strategy: Left→Right checks source on the left and selects/creates destination directory on the right (with `上级目录` and `新建文件夹…` via `SyncEndpoint.ensure_dir`); Right→Left swaps roles; `bidirectional_merge` displays two independent checkable trees with cross-mirroring.
+  - Added framed tri-state `全选（当前端全部内容）` checkbox bar inside the tree container, and automatically updates target path/kind back into `TaskEditorDialog` and `DiffSyncDialog`.
 - Initial project scaffold with `uv`, Python 3.12, `PySide6`, `pydantic`, `fastapi`, `uvicorn`, `httpx`, `send2trash`, `pytest`, and `ruff`.
 - Core sync engine (`src/syncpulse/core/`):
   - Data models with Pydantic v2 and Windows bare drive normalization (`D:` -> `D:\`).

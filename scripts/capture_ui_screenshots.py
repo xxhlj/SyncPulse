@@ -220,18 +220,24 @@ def main() -> int:
         assert editor.grab().save(str(shot2)), f"Failed to save {shot2}"
         editor.close()
 
-        # 5. Selective checkable tree dialog (showing checked + partially checked + unchecked)
+        # 5. Dual-pane selective checkable tree + target directory picker dialog
         (left_dir / "照片素材").mkdir()
         (left_dir / "照片素材" / "封面.png").write_bytes(b"p" * 4096)
         (left_dir / "软件安装包").mkdir()
         (left_dir / "软件安装包" / "setup.exe").write_bytes(b"e" * 8192)
+        (right_dir / "E盘资料备份").mkdir()
+        (right_dir / "照片归档").mkdir()
+        (right_dir / "项目备份").mkdir()
         sel_dlg = SelectiveTreeDialog(
             left_cfg=task_local.left,
             right_cfg=task_local.right,
             initial_selected=["项目文档/开发进度.md", "照片素材"],
+            strategy="backup_left_to_right",
             parent=win,
         )
-        sel_dlg.resize(840, 560)
+        if sel_dlg.target_pane is not None:
+            sel_dlg.target_pane.select_path(str(right_dir / "E盘资料备份"))
+        sel_dlg.resize(1080, 640)
         sel_dlg.show()
         _pump(app)
         shot5 = out_dir / "05_selective_tree.png"

@@ -161,16 +161,16 @@ class DiffSyncDialog(QDialog):
         hdr.setObjectName("Card")
         hdr_layout = QHBoxLayout(hdr)
         hdr_layout.setContentsMargins(14, 10, 14, 10)
-        left_info = QLabel(f"<b>左侧：</b>{self.task.left.display_label()}")
-        left_info.setWordWrap(True)
+        self.left_info = QLabel(f"<b>左侧：</b>{self.task.left.display_label()}")
+        self.left_info.setWordWrap(True)
         arrow = QLabel("  ←→  ")
         arrow.setStyleSheet("color: #2563EB; font-weight: 700; font-size: 15px;")
-        right_info = QLabel(f"<b>右侧：</b>{self.task.right.display_label()}")
-        right_info.setWordWrap(True)
+        self.right_info = QLabel(f"<b>右侧：</b>{self.task.right.display_label()}")
+        self.right_info.setWordWrap(True)
         self.scope_badge = QLabel("")
         self.scope_badge.setObjectName("BadgeSlate")
         self.scope_badge.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        self.btn_adjust_selection = QPushButton("调整勾选…")
+        self.btn_adjust_selection = QPushButton("调整勾选/目录…")
         self.btn_adjust_selection.clicked.connect(self._open_selection_dialog)
         is_single_file = (
             self.task.left.target_kind == "file" and self.task.right.target_kind == "file"
@@ -179,9 +179,9 @@ class DiffSyncDialog(QDialog):
 
         self.btn_rescan = QPushButton("重新扫描")
         self.btn_rescan.clicked.connect(self.start_scan)
-        hdr_layout.addWidget(left_info, 1)
+        hdr_layout.addWidget(self.left_info, 1)
         hdr_layout.addWidget(arrow)
-        hdr_layout.addWidget(right_info, 1)
+        hdr_layout.addWidget(self.right_info, 1)
         hdr_layout.addWidget(self.scope_badge, alignment=Qt.AlignmentFlag.AlignVCenter)
         hdr_layout.addWidget(self.btn_adjust_selection)
         hdr_layout.addWidget(self.btn_rescan)
@@ -350,10 +350,19 @@ class DiffSyncDialog(QDialog):
             left_cfg=self.task.left,
             right_cfg=self.task.right,
             initial_selected=self.task.selected_paths,
+            strategy=self.task.default_strategy,
             parent=self,
         )
         if dlg.exec() == SelectiveTreeDialog.DialogCode.Accepted:
             self.task.selected_paths = dlg.selected_paths
+            if dlg.left_target_path:
+                self.task.left.path = dlg.left_target_path
+                self.task.left.target_kind = dlg.left_target_kind
+            if dlg.right_target_path:
+                self.task.right.path = dlg.right_target_path
+                self.task.right.target_kind = dlg.right_target_kind
+            self.left_info.setText(f"<b>左侧：</b>{self.task.left.display_label()}")
+            self.right_info.setText(f"<b>右侧：</b>{self.task.right.display_label()}")
             self.task_store.upsert_task(self.task)
             self._update_scope_badge()
             self.start_scan()

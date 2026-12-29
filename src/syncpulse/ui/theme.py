@@ -286,6 +286,49 @@ QScrollBar::handle:vertical:hover {
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0;
 }
+
+QFrame#TreeContainer {
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 8px;
+}
+
+QFrame#TreeSelectAllBar {
+    background-color: #F8FAFC;
+    border: none;
+    border-bottom: 1px solid #E2E8F0;
+    border-top-left-radius: 7px;
+    border-top-right-radius: 7px;
+}
+
+QFrame#TreeContainer QTreeWidget {
+    background-color: #FFFFFF;
+    border: none;
+    border-bottom-left-radius: 7px;
+    border-bottom-right-radius: 7px;
+    outline: none;
+    selection-background-color: #EFF6FF;
+    selection-color: #0F172A;
+}
+
+QFrame#TreeContainer QTreeWidget::item {
+    padding: 3px 2px;
+}
+
+QFrame#TreeContainer QTreeWidget::item:hover {
+    background-color: #F8FAFC;
+}
+
+QFrame#TreeContainer QTreeWidget::item:selected {
+    background-color: #DBEAFE;
+    color: #0F172A;
+}
+
+QCheckBox#SelectAllCheckBox {
+    font-weight: 600;
+    color: #0F172A;
+    spacing: 8px;
+}
 """
 
 

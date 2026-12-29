@@ -48,6 +48,7 @@
   - [x] **Phase 6（持久化同步记录）**：每次手动/定时同步（含失败/取消）自动写入 `%APPDATA%\SyncPulse\history.json`（含文件级操作明细，上限 2000 条/次、500 次记录）；重启保留；防损坏备份与旧记录向后兼容；支持按任务/状态/关键词筛选、详情弹窗、打开目录与导出 UTF-8-SIG CSV
   - [x] **Phase 7（并发传输池 + 位置变化检测与确认弹窗 + LAN `/api/v1/move`）**：`executor.py` 阶段 2 引入 `ThreadPoolExecutor(max_workers=4)` 并发复制；严格 1:1 非空 SHA-256 移动检测 + `sync_state.json` 基线提示 + 弹窗 `MoveResolutionDialog` 让用户确认以哪边位置为准；新增 `POST /api/v1/move` 零重传原地移动（防覆盖/防 `..`/支持 Windows 大小写重命名/兼容旧对端回退）
   - [x] **Phase 8（仅备份同步策略）**：新增 `backup_left_to_right` 与 `backup_right_to_left`（只增改目标端，绝不删除目标端独有文件）；首页绿/蓝徽章区分仅备份与镜像，任务编辑器置顶仅备份，差异工作台与目录右键菜单均支持一键切换
+  - [x] **Phase 9（左右独立双栏勾选 + 目标目录选择 + 框架全选框）**：重构 `SelectiveTreeDialog` 为左右独立双栏（不再混显「仅左侧/仅右侧」），支持随策略自动切换源端勾选树与目标目录树（含「上级目录」与经 `SyncEndpoint.ensure_dir` 创建「新建文件夹…」），源端树边框顶部内置三态「全选（当前端全部内容）」复选框；`TaskEditorDialog` 与 `DiffSyncDialog` 同步回填目标目录与类型
 
 ---
 
@@ -64,6 +65,7 @@
 9. **持久化同步记录（重启保留）**：`SyncHistoryEntry` 向后兼容新增 `left_label`/`right_label`/`selected_paths`/`trigger`/`operations`（上限 2000 条明细/次，严禁写入 PIN）；`TaskStore` 逐条校验容错并对损坏 JSON 自动备份 `.corrupt.<ts>`；手动/定时异常均调用 `record_sync_failure` 留痕；执行完成后刷新内存 `self.task` 防止后续改勾选覆盖 `last_sync_*`。
 10. **并发传输 + 位置移动检测与确认**：`executor.py` 使用有界 `ThreadPoolExecutor`（默认 4 并发）加速小文件复制，并用锁保护统计/明细/进度。内容不变位置变化仅对非空且严格 1:1 SHA-256 匹配的文件识别为 `moved`（跳过 0 字节和重复哈希副本）；在 UI 扫描完成时**弹窗询问用户以哪边位置为准**（`MoveResolutionDialog`），无人值守定时任务对未知方向默认 `skip`；用户已批准新增向后兼容 `POST /api/v1/move`（拦截 `..`、拒绝覆盖不同文件、支持 Windows 大小写重命名、遇旧对端安全回退复制+删除）。
 11. **仅备份策略（只增改、绝不删除）**：`SyncStrategy` 与 `StrategyChoice` 新增 `backup_left_to_right` / `backup_right_to_left`，保持既有镜像/双向策略 100% 兼容。仅备份模式下目标端独有文件强制 `skip`，绝不生成删除操作。
+12. **左右独立双栏选择 + 目标目录指定 + 框架全选框（2026-12-30）**：`SelectiveTreeDialog` 彻底取消单树混显，改为左右独立双栏（左→右时左树勾选同步内容、右树选/建目标目录；右→左反之；双向合并两树各自独立展示并联动同名相对路径）。源端树框顶部集成三态「全选」复选框（`_TriStateSelectAllCheckBox` 点击在全选/全不选间切换，程序态显示半选）；新建文件夹一律经 `SyncEndpoint.ensure_dir` 执行（严守 UI 分层不变量）。
 
 ---
 

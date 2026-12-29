@@ -97,7 +97,7 @@ class TaskEditorDialog(QDialog):
         self.selection_label.setWordWrap(True)
         self.selection_label.setStyleSheet("color: #334155;")
 
-        self.btn_pick_selected = QPushButton("勾选同步内容…")
+        self.btn_pick_selected = QPushButton("勾选内容 / 目标目录…")
         self.btn_pick_selected.setObjectName("PrimaryButton")
         self.btn_pick_selected.clicked.connect(self._open_selective_picker)
 
@@ -123,6 +123,7 @@ class TaskEditorDialog(QDialog):
             "bidirectional_merge",
         ):
             self.strategy_combo.addItem(STRATEGY_LABELS[key], key)
+        self.strategy_combo.currentIndexChanged.connect(self._update_selection_banner)
         form.addRow("默认策略:", self.strategy_combo)
 
         self.delete_combo = QComboBox()
@@ -209,10 +210,16 @@ class TaskEditorDialog(QDialog):
             desc = f"仅同步以下已勾选项（未勾选的不同步）：{preview}"
         elif has_drive:
             badge_text, badge_obj = "待勾选范围", "BadgeAmber"
-            desc = "已选择整块磁盘：建议点击「勾选同步内容…」仅勾选需要同步的文件夹或文件，避免同步全盘。"
+            desc = (
+                "已选择整块磁盘：建议点击「勾选内容 / 目标目录…」"
+                "分别勾选同步内容并指定目标磁盘中的目录，避免同步全盘。"
+            )
         else:
             badge_text, badge_obj = "全部内容", "BadgeSlate"
-            desc = "当前同步目录内全部内容（也可点击「勾选同步内容…」只勾选部分子项）。"
+            desc = (
+                "当前同步目录内全部内容（也可点击「勾选内容 / 目标目录…」"
+                "分别勾选子项或指定目标目录）。"
+            )
 
         self.selection_badge.setText(badge_text)
         self.selection_badge.setObjectName(badge_obj)
@@ -223,27 +230,67 @@ class TaskEditorDialog(QDialog):
     def _open_selective_picker(self) -> None:
         left_cfg = self.left_picker.get_config()
         right_cfg = self.right_picker.get_config()
+        strategy = self.strategy_combo.currentData()
+
         if not left_cfg.path and not right_cfg.path:
             QMessageBox.warning(self, "提示", "请先在左侧或右侧选择磁盘或目录路径。")
             return
         if left_cfg.target_kind == "file" and right_cfg.target_kind == "file":
             return
-        if left_cfg.endpoint_type == "lan" and (not left_cfg.peer_host or not left_cfg.peer_token):
-            QMessageBox.warning(self, "提示", "请先填写左侧局域网设备的 IP 和配对码（PIN）。")
-            return
-        if right_cfg.endpoint_type == "lan" and (not right_cfg.peer_host or not right_cfg.peer_token):
-            right_opt = None
-        else:
+
+        if strategy in ("backup_right_to_left", "mirror_right"):
+            if right_cfg.endpoint_type == "lan" and (
+                not right_cfg.peer_host or not right_cfg.peer_token
+            ):
+                QMessageBox.warning(self, "提示", "请先填写右侧局域网设备的 IP 和配对码（PIN）。")
+                return
+            left_opt = (
+                left_cfg
+                if (
+                    left_cfg.path
+                    and (
+                        left_cfg.endpoint_type != "lan"
+                        or (left_cfg.peer_host and left_cfg.peer_token)
+                    )
+                )
+                else left_cfg.model_copy(update={"path": ""})
+            )
             right_opt = right_cfg if right_cfg.path else None
+        else:
+            if left_cfg.endpoint_type == "lan" and (
+                not left_cfg.peer_host or not left_cfg.peer_token
+            ):
+                QMessageBox.warning(self, "提示", "请先填写左侧局域网设备的 IP 和配对码（PIN）。")
+                return
+            left_opt = left_cfg if left_cfg.path else right_cfg
+            if right_cfg.endpoint_type == "lan" and (
+                not right_cfg.peer_host or not right_cfg.peer_token
+            ):
+                right_opt = None
+            else:
+                right_opt = right_cfg if (right_cfg.path and left_cfg.path) else None
 
         dlg = SelectiveTreeDialog(
-            left_cfg=left_cfg if left_cfg.path else right_cfg,
-            right_cfg=right_opt if left_cfg.path else None,
+            left_cfg=left_opt,
+            right_cfg=right_opt,
             initial_selected=self._selected_paths,
+            strategy=strategy,
             parent=self,
         )
         if dlg.exec() == SelectiveTreeDialog.DialogCode.Accepted:
             self._selected_paths = normalize_selected_paths(dlg.selected_paths)
+            orig_right = normalize_windows_path(right_cfg.path) if right_cfg.path else ""
+            if dlg.right_target_path and (
+                dlg.right_target_path.lower() != orig_right.lower()
+                or dlg.right_target_kind != right_cfg.target_kind
+            ):
+                self.right_picker.set_path_and_kind(dlg.right_target_path, dlg.right_target_kind)
+            orig_left = normalize_windows_path(left_cfg.path) if left_cfg.path else ""
+            if dlg.left_target_path and (
+                dlg.left_target_path.lower() != orig_left.lower()
+                or dlg.left_target_kind != left_cfg.target_kind
+            ):
+                self.left_picker.set_path_and_kind(dlg.left_target_path, dlg.left_target_kind)
             self._update_selection_banner()
 
     def _clear_selected_paths(self) -> None:

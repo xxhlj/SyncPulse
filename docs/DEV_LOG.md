@@ -93,6 +93,15 @@ uv run python scripts/capture_ui_screenshots.py
 
 ## 4. 迭代开发日志（时间倒序）
 
+### 2026-12-30 · #007 — 左右独立双栏勾选 + 目标目录选择/新建 + 框架三态全选框
+- **背景 / 目标**：修复「勾选同步内容」把左右两端混显在同一棵树、以及无法直接浏览/新建目标磁盘中具体存放目录的体验问题；同时增加边框内置三态「全选」复选框。
+- **改动文件**：`src/syncpulse/ui/theme.py`、`src/syncpulse/ui/widgets/endpoint_picker.py`、`src/syncpulse/ui/widgets/selective_tree_dialog.py`、`src/syncpulse/ui/dialogs/task_editor.py`、`src/syncpulse/ui/dialogs/diff_sync_dialog.py`、`tests/test_ui_smoke.py`、`scripts/capture_ui_screenshots.py`、`docs/screenshots/02_task_editor.png`、`docs/screenshots/05_selective_tree.png`。
+- **关键实现**：
+  - `SelectiveTreeDialog` 彻底拆分为独立双栏：左→右（`backup_left_to_right`/`mirror_left`）为「左侧勾选源内容 | 右侧选择/新建目标目录」，右→左反之，双向合并为双独立勾选树（点击同名相对路径自动联动）。
+  - 源端树顶部新增 `_TriStateSelectAllCheckBox`（边框内置全选条，半选/全选/未选准确同步，点击仅在全选与全不选间切换）。
+  - 目标目录树支持「上级目录」与「新建文件夹…」（严格经 `SyncEndpoint.ensure_dir` 执行，本地/SMB/LAN 通用且遵守硬约束 1），确认后自动回填 `TaskEditorDialog` 与 `DiffSyncDialog` 的目标路径和类型。
+- **视觉 QA 修复**：首轮截图检查发现 `"✓ 同步到此目录"` 在微软雅黑 offscreen 渲染中 `✓` 缺字成方块，已改为绿色纯中文 `"当前目标目录"` 并为路径框补充 `ToolTip`。
+
 ### 2026-12-29 · #006 — 新增「仅备份」同步策略（只增改、绝不删除目标端）
 - **背景 / 目标**：避免只有镜像同步导致误删目标端独有文件，满足纯备份归档场景。
 - **改动文件**：`src/syncpulse/core/models.py`、`src/syncpulse/core/diff_engine.py`、`src/syncpulse/ui/theme.py`、`src/syncpulse/ui/dialogs/task_editor.py`、`src/syncpulse/ui/dialogs/diff_sync_dialog.py`、`src/syncpulse/ui/widgets/task_card.py`、`tests/test_scanner_and_diff.py`、`tests/test_executor.py`、`tests/test_ui_smoke.py`、`scripts/capture_ui_screenshots.py`。

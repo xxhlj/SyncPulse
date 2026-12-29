@@ -175,6 +175,15 @@ class EndpointPickerWidget(QGroupBox):
         if idx >= 0:
             self.kind_combo.setCurrentIndex(idx)
 
+    def set_path_and_kind(self, path: str, target_kind: TargetKind) -> None:
+        """Update only the endpoint path and kind while preserving LAN connection details."""
+        norm = normalize_windows_path(path)
+        if self.mode_combo.currentData() == "lan":
+            self.lan_path_edit.setText(norm)
+        else:
+            self.local_path_edit.setText(norm)
+        self._set_kind(target_kind)
+
     def _pick_local_drive(self) -> None:
         drives = list_local_drives()
         if not drives:
