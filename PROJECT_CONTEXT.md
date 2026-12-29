@@ -1,0 +1,89 @@
+# SyncPulse 项目上下文（PROJECT_CONTEXT.md）
+
+> **强制读取约定**：任何 AI 会话或维护者在切换阶段、上下文压缩后、或做关键修改前，**必须先重读本文件并简短核对顶部硬约束**。上下文压缩时**必须逐条原样保留【硬约束与禁止项】与【已定决策】**，严禁省略或推翻。
+
+---
+
+## 【硬约束与禁止项】
+
+1. **严守分层与核心契约（核心边界不可乱动）**
+   - `src/syncpulse/core/`、`src/syncpulse/lan/`、`src/syncpulse/storage/` **严禁**导入 `PySide6` 或任何 UI 模块。
+   - `src/syncpulse/ui/` 不得直接做同步磁盘读写或 LAN HTTP 请求；扫描、哈希与执行必须在 `QThread` 中进行，禁止阻塞主线程。
+   - 单文件键 `SINGLE_FILE_KEY = "__SINGLE_FILE__"` 与 Windows 裸盘符归一化（`d:` → `D:\`）为核心契约，未经确认不得改动。
+2. **协议与数据存储保持向后兼容**
+   - LAN HTTP `/api/v1/*` 接口路径、参数/返回值结构、UDP 自动发现报文（默认端口 `18766`）未经确认不得破坏性修改；**所有文件路径必须放 UTF-8 Query 或 JSON Body，严禁放入 HTTP Header**。
+   - `settings.json`、`tasks.json`、`history.json` 必须保留 `schema_version` 并原子写入，不得擅自删除或改名既有字段；确需变更须先征求确认并补迁移逻辑。
+3. **安全默认红线（不得降级）**
+   - UDP 发现广播绝不携带 PIN；鉴权必须使用 `hmac.compare_digest`；服务端必须拦截 `..` 路径逃逸。
+   - 删除默认 `trash`，UNC 共享或不支持回收站的卷自动回退到 `.syncpulse_backup`，禁止静默改为永久删除。
+4. **不擅自加依赖或改构建配置**
+   - 固定 Python 3.12 + `uv` 管理；未经用户确认，禁止在 `pyproject.toml` / `uv.lock` 中新增第三方库、升级依赖版本或擅自修改打包构建配置。
+5. **不越界修改（只动当前任务相关代码）**
+   - 只修改与当前任务直接相关的文件；禁止顺手重构、全库格式化、重命名或删除无关文件；不把运行期数据或 `.syncpulse_backup` 写入源码区。
+6. **代码风格统一，严禁删测试或绕过检查**
+   - 禁止通过删除/弱化测试、添加无理 `# noqa` / `--no-verify` 等方式“糊弄通过”。
+   - 严格遵循 `ruff`（Python 3.12、`line-length = 100`、`E/F/I/UP/B`）、UTF-8 编码（完整支持中文路径）以及 Windows PowerShell 5.1 语法（不用 `&&`/`||`）。
+7. **不猜不硬编 + 真实验收 + 上下文强制同步**
+   - 遇到需求不清、多套架构方案或破坏性操作前，先停下询问确认，不自行假设。
+   - 每次改动后必须实跑以下全部验收命令并核对真实输出（UI 改动需实机启动或截图验收）：
+     - `uv run ruff check src tests scripts`
+     - `$env:QT_QPA_PLATFORM = "offscreen"; uv run pytest -v`
+     - `uv run python -m syncpulse --self-check`
+   - 每完成一个阶段同步更新 `PROJECT_CONTEXT.md` 顶部的【当前进度】与【已定决策】；每次上下文压缩、切换阶段或做关键修改前，必须先重读 `PROJECT_CONTEXT.md` 并简短核对硬约束；压缩时逐条原样保留硬约束与已定决策，严禁省略或推翻。
+
+---
+
+## 【当前进度】
+
+- **当前阶段**：全部阶段完成（已闭环验收）
+- **更新时间**：2026-12-29
+- **阶段清单**：
+  - [x] **v0.1.0 核心交付**：`core/`、`lan/`、`storage/`、`ui/`、15 项 pytest 测试、MIT 开源基础文档
+  - [x] **一键启动器与截图 QA**：`启动SyncPulse.bat`、`scripts/launch.ps1`、`scripts/capture_ui_screenshots.py`、`docs/screenshots/`（4 张实渲染图，并已修复卡片溢出/PrimaryButton 样式/`⇄` 缺字/徽章拉伸）
+  - [x] **Phase 1**：写入 `PROJECT_CONTEXT.md` 顶部【硬约束与禁止项】与【已定决策】
+  - [x] **Phase 2**：编写 `docs/DEV_LOG.md`（开发记录与接手指南），同步更新 `README.md`、`AGENTS.md`、`CHANGELOG.md`
+  - [x] **Phase 3**：实机验证 `pythonw.exe -m syncpulse` 拉起真实窗口（发现并修复 `uvicorn` 在 `sys.stdout=None` 下的崩溃 `log_config=None`；复测 PID `13100`、`HWND 3801204`、`Responding: True`；工具命令会话结束时会回收子进程，用户双击 `启动SyncPulse.bat` 即可常驻打开）
+  - [x] **Phase 4**：全量通过 `ruff check src tests scripts`、`pytest -v`（15 passed）、`--self-check`、分层检查与产物检查
+  - [x] **Phase 5（局部勾选同步）**：支持选择磁盘/目录后通过懒加载三态勾选树（`SelectiveTreeDialog`）只同步已勾选项，未勾选的不扫描、不复制、不被镜像删除；同步支持 LAN `/api/v1/scan`、首页徽章、任务编辑器整盘防误全盘提示及差异工作台即时调整勾选
+  - [x] **Phase 6（持久化同步记录）**：每次手动/定时同步（含失败/取消）自动写入 `%APPDATA%\SyncPulse\history.json`（含文件级操作明细，上限 2000 条/次、500 次记录）；重启保留；防损坏备份与旧记录向后兼容；支持按任务/状态/关键词筛选、详情弹窗、打开目录与导出 UTF-8-SIG CSV
+  - [x] **Phase 7（并发传输池 + 位置变化检测与确认弹窗 + LAN `/api/v1/move`）**：`executor.py` 阶段 2 引入 `ThreadPoolExecutor(max_workers=4)` 并发复制；严格 1:1 非空 SHA-256 移动检测 + `sync_state.json` 基线提示 + 弹窗 `MoveResolutionDialog` 让用户确认以哪边位置为准；新增 `POST /api/v1/move` 零重传原地移动（防覆盖/防 `..`/支持 Windows 大小写重命名/兼容旧对端回退）
+  - [x] **Phase 8（仅备份同步策略）**：新增 `backup_left_to_right` 与 `backup_right_to_left`（只增改目标端，绝不删除目标端独有文件）；首页绿/蓝徽章区分仅备份与镜像，任务编辑器置顶仅备份，差异工作台与目录右键菜单均支持一键切换
+
+---
+
+## 【已定决策】
+
+1. **软件形态（1.A）**：Windows 桌面端，Python 3.12（`uv` 管理）+ PySide6，支持直接运行及 PyInstaller 打包 `.exe`。
+2. **局域网模式（2.A）**：双模支持——Built-in 直连（FastAPI + Uvicorn + httpx `/api/v1` 流式 HTTP + UDP 端口 `18766` 自动发现 + 6 位 PIN 鉴权）+ 兼容 Windows SMB 共享路径（`\\IP\Share`）。
+3. **差异对齐策略（3.A）**：对比后展示差异工作台，支持一键切换「以左边为准（左→右镜像）」「以右边为准（右→左镜像）」「双向合并（保留较新）」「全部跳过」，并支持单文件下拉改选方向与目录级右键/工具栏批量指定方向。
+4. **同步触发（4.A）**：以手动对比/同步为主，支持单任务可选定时自动同步间隔。
+5. **安全删除策略**：默认 `trash`（回收站）；UNC 共享或不支持卷自动回退到 `.syncpulse_backup/<timestamp>/...`，执行前弹窗确认汇总。
+6. **开源与上下文治理**：通过 `PROJECT_CONTEXT.md`（硬约束/进度/决策）+ `AGENTS.md`（结构地图）+ `docs/DEV_LOG.md`（开发记录/避坑/可认领工单）保持长期可接手。
+7. **界面交付标准**：提供纯 ASCII 的 `启动SyncPulse.bat` 一键双击无黑窗启动与 `scripts/capture_ui_screenshots.py` 截图 QA 工具。
+8. **磁盘/目录局部勾选同步**：`SyncTask.selected_paths`（默认 `[]` 保持向后兼容，经 `normalize_selected_paths` 归一化并拦截 `..`/盘符绝对路径）。非空时仅扫描并对比已勾选子树/文件，未勾选内容不复制、不被镜像删除；整盘任务未勾选时保存前二次确认防误操作。
+9. **持久化同步记录（重启保留）**：`SyncHistoryEntry` 向后兼容新增 `left_label`/`right_label`/`selected_paths`/`trigger`/`operations`（上限 2000 条明细/次，严禁写入 PIN）；`TaskStore` 逐条校验容错并对损坏 JSON 自动备份 `.corrupt.<ts>`；手动/定时异常均调用 `record_sync_failure` 留痕；执行完成后刷新内存 `self.task` 防止后续改勾选覆盖 `last_sync_*`。
+10. **并发传输 + 位置移动检测与确认**：`executor.py` 使用有界 `ThreadPoolExecutor`（默认 4 并发）加速小文件复制，并用锁保护统计/明细/进度。内容不变位置变化仅对非空且严格 1:1 SHA-256 匹配的文件识别为 `moved`（跳过 0 字节和重复哈希副本）；在 UI 扫描完成时**弹窗询问用户以哪边位置为准**（`MoveResolutionDialog`），无人值守定时任务对未知方向默认 `skip`；用户已批准新增向后兼容 `POST /api/v1/move`（拦截 `..`、拒绝覆盖不同文件、支持 Windows 大小写重命名、遇旧对端安全回退复制+删除）。
+11. **仅备份策略（只增改、绝不删除）**：`SyncStrategy` 与 `StrategyChoice` 新增 `backup_left_to_right` / `backup_right_to_left`，保持既有镜像/双向策略 100% 兼容。仅备份模式下目标端独有文件强制 `skip`，绝不生成删除操作。
+
+---
+
+## 【核心结构与验收命令】
+
+| 路径 | 职责 |
+|---|---|
+| `src/syncpulse/core/` | 纯 Python 同步引擎（模型、扫描、端点抽象、差异对比、执行器、调度器） |
+| `src/syncpulse/lan/` | 纯 Python FastAPI `/api/v1` 服务与 UDP 自动发现 |
+| `src/syncpulse/storage/` | 版本化 JSON 存储（`settings.json`、`tasks.json`、`history.json`） |
+| `src/syncpulse/ui/` | PySide6 桌面 GUI（主窗口、任务卡片、任务编辑器、差异工作台、远程浏览器） |
+| `tests/` | 单元测试、局域网环回集成测试、offscreen UI 冒烟测试 |
+| `docs/` | `DEV_LOG.md`、`ARCHITECTURE.md`、`PROTOCOL.md`、`DECISIONS.md`、`ROADMAP.md`、`screenshots/` |
+| `scripts/` | `build_exe.ps1`、`launch.ps1`、`capture_ui_screenshots.py` |
+| `启动SyncPulse.bat` | Windows 一键双击启动入口（无黑窗） |
+
+```powershell
+$env:PATH = "$env:USERPROFILE\.local\bin;$env:PATH"
+uv run ruff check src tests scripts
+$env:QT_QPA_PLATFORM = "offscreen"
+uv run pytest -v
+uv run python -m syncpulse --self-check
+```
