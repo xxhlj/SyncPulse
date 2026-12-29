@@ -24,8 +24,9 @@ SyncPulse (`v0.1.0`) 是一个基于 Python 3.12 + PySide6 的 Windows 开源桌
 | `src/syncpulse/storage/paths.py` | 数据目录解析（支持 `SYNCPULSE_DATA_DIR`）与原子 JSON 写入 |
 | `src/syncpulse/storage/config_store.py` | `settings.json` 读写（`schema_version`） |
 | `src/syncpulse/storage/task_store.py` | `tasks.json` 与 `history.json`（上限 500 条）读写 |
+| `src/syncpulse/storage/runtime_log.py` | 持久化滚动运行日志（`logs/syncpulse.log`，5 MB × 5，脱敏 PIN，异常钩子） |
 | `src/syncpulse/ui/theme.py` | 全局 Qt QSS 样式与格式化辅助 |
-| `src/syncpulse/ui/main_window.py` | 主窗口（左侧导航：首页任务、局域网设备、日志、设置） |
+| `src/syncpulse/ui/main_window.py` | 主窗口（左侧导航：同步任务、局域网设备、同步记录、运行日志、设置） |
 | `src/syncpulse/ui/widgets/` | `TaskCard`、`EndpointPickerWidget`、`RemoteBrowserDialog`、`SelectiveTreeDialog`、`SyncRecordDetailDialog`、`MoveResolutionDialog` |
 | `src/syncpulse/ui/dialogs/` | `TaskEditorDialog`、`DiffSyncDialog` |
 | `tests/` | 单元测试、局域网环回集成测试、offscreen UI 冒烟测试 |

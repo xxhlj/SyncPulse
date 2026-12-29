@@ -15,6 +15,7 @@ from syncpulse.core.endpoints import LocalEndpoint
 from syncpulse.core.executor import execute_diff_items
 from syncpulse.core.models import EndpointConfig, SyncTask
 from syncpulse.storage.config_store import ConfigStore
+from syncpulse.storage.runtime_log import close_runtime_logging
 from syncpulse.storage.task_store import TaskStore
 from syncpulse.ui.dialogs.diff_sync_dialog import DiffSyncDialog
 from syncpulse.ui.dialogs.task_editor import TaskEditorDialog
@@ -59,7 +60,11 @@ def test_main_window_and_dialogs_smoke(
         assert win.tasks_list_layout.count() >= 2  # task card + stretch
         win.switch_page(1)
         win.switch_page(2)
-        win.switch_page(3)
+        win.switch_page(3)  # 运行日志
+        assert "主窗口初始化完成" in win.runtime_log_view.toPlainText()
+        win.log_level_filter.setCurrentIndex(win.log_level_filter.findData("ERROR"))
+        win.log_level_filter.setCurrentIndex(win.log_level_filter.findData("ALL"))
+        win.switch_page(4)  # 设置
         win.switch_page(0)
 
         editor = TaskEditorDialog(task=task, discovery=win.discovery, parent=win)
@@ -154,6 +159,7 @@ def test_main_window_and_dialogs_smoke(
             detail_dlg.close()
     finally:
         win2.close()
+        close_runtime_logging()
 
 
 def test_move_resolution_dialog_smoke(tmp_path: Path) -> None:
@@ -432,3 +438,4 @@ def test_non_modal_sync_window_and_fast_direct_mirror(
         assert task.id not in win._open_sync_dialogs
     finally:
         win.close()
+        close_runtime_logging()

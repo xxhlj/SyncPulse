@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - 2026-12-29
 
 ### Added
+- Persistent rotating application runtime log (`storage/runtime_log.py`) & in-app `运行日志` page:
+  - Writes UTF-8 rotating logs to `<DATA_DIR>/logs/syncpulse.log` (5 MB × 5 backups) with automatic PIN/token redaction (`_PinRedactingFilter`) and global `sys.excepthook` / `threading.excepthook` crash capture.
+  - Instruments startup, parallel scan/diff, executor retries/errors, LAN HTTP/UDP services, and dialog errors/cancellations.
+  - Adds a dedicated `运行日志` navigation page with level syntax highlighting, traceback-preserving level/keyword filtering, auto-refresh, open log folder, export, and Windows-safe clear.
 - Fast direct mirror mode, parallel dual-endpoint scanning, and non-modal sync windows:
   - `compare_endpoints` now scans Left and Right endpoints concurrently using `ThreadPoolExecutor(max_workers=2)`.
   - Mirror task cards (`mirror_left` / `mirror_right`) expose a primary `直接镜像同步` button (brief confirmation -> metadata-only `size_mtime` comparison, no SHA-256 reads, no move detection, no large table build, non-blocking completion banner, no post-sync rescan) plus a secondary `对比` button for optional full diff preview.

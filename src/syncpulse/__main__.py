@@ -19,7 +19,7 @@ def _run_self_check() -> int:
 
     from syncpulse.core import diff_engine, endpoints, executor, models, scanner, scheduler  # noqa: F401
     from syncpulse.lan import discovery, protocol, server  # noqa: F401
-    from syncpulse.storage import config_store, paths, task_store  # noqa: F401
+    from syncpulse.storage import config_store, paths, runtime_log, task_store  # noqa: F401
 
     print(f"{APP_NAME} v{__version__} self-check: OK")
     print(f"  Python:   {sys.version.split()[0]}")

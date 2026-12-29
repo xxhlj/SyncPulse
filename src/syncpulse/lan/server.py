@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import logging
 import os
 import socket
 import threading
@@ -37,6 +38,8 @@ from syncpulse.lan.protocol import (
     MoveRequest,
     ScanRequest,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def get_local_ips() -> list[str]:
@@ -76,10 +79,13 @@ def create_lan_app(
     app = FastAPI(title="SyncPulse LAN API", version=PROTOCOL_VERSION)
 
     def require_token(
+        request: Request,
         token: str | None = Header(default=None, alias=TOKEN_HEADER),
     ) -> None:
         expected = get_token_fn()
         if not token or not expected or not hmac.compare_digest(token, expected):
+            client_ip = request.client.host if request.client else "unknown"
+            logger.warning("局域网鉴权失败：来自 %s 的配对码无效", client_ip)
             raise HTTPException(status_code=401, detail="配对码（PIN）无效")
 
     @app.get(f"{API_PREFIX}/health", response_model=HealthResponse)
@@ -328,6 +334,7 @@ class LanServer:
                 server.run()
             except Exception as exc:
                 self.last_error = str(exc)
+                logger.exception("局域网 HTTP 服务异常退出: %s", exc)
 
         thread = threading.Thread(target=_serve, name="SyncPulseLanServer", daemon=True)
         self._thread = thread
@@ -342,16 +349,23 @@ class LanServer:
                         if addr and len(addr) >= 2:
                             self.actual_port = int(addr[1])
                             break
+                logger.info("局域网 HTTP 服务已启动：%s:%d", self.bind_host, self.actual_port)
                 return True
             if not thread.is_alive():
+                logger.error("局域网 HTTP 服务启动失败：%s", self.last_error or "线程提前退出")
                 return False
             time.sleep(0.05)
+        if not server.started:
+            logger.error("局域网 HTTP 服务启动超时（%s:%d）", self.bind_host, self.requested_port)
         return server.started
 
     def stop(self, timeout: float = 3.0) -> None:
+        was_running = self._server is not None
         if self._server is not None:
             self._server.should_exit = True
         if self._thread is not None:
             self._thread.join(timeout=timeout)
         self._server = None
         self._thread = None
+        if was_running:
+            logger.info("局域网 HTTP 服务已停止")

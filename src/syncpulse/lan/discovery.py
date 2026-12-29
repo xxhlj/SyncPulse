@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import socket
 import threading
 import time
@@ -14,6 +15,8 @@ from syncpulse.lan.protocol import (
     PEER_TTL_SECONDS,
     PROTOCOL_VERSION,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class LanDiscovery:
@@ -56,6 +59,7 @@ class LanDiscovery:
             self._sock = sock
         except OSError as exc:
             self.last_error = f"UDP 自动发现端口 {self.discovery_port} 监听失败: {exc}"
+            logger.error("%s", self.last_error)
             self._sock = None
             return False
 
@@ -63,9 +67,11 @@ class LanDiscovery:
             target=self._run_loop, name="SyncPulseLanDiscovery", daemon=True
         )
         self._thread.start()
+        logger.info("UDP 自动发现已启动：端口 %d", self.discovery_port)
         return True
 
     def stop(self, timeout: float = 2.0) -> None:
+        was_running = self._thread is not None or self._sock is not None
         self._stop_event.set()
         if self._sock is not None:
             try:
@@ -76,6 +82,8 @@ class LanDiscovery:
         if self._thread is not None:
             self._thread.join(timeout=timeout)
             self._thread = None
+        if was_running:
+            logger.info("UDP 自动发现已停止")
 
     def get_peers(self) -> list[PeerInfo]:
         now = time.monotonic()

@@ -23,6 +23,7 @@ from syncpulse.core.models import (
     SyncTask,
 )
 from syncpulse.storage.config_store import ConfigStore
+from syncpulse.storage.runtime_log import close_runtime_logging, setup_runtime_logging
 from syncpulse.storage.task_store import TaskStore
 from syncpulse.ui.dialogs.diff_sync_dialog import DiffSyncDialog
 from syncpulse.ui.dialogs.task_editor import TaskEditorDialog
@@ -321,6 +322,23 @@ def main() -> int:
         shot6 = out_dir / "06_sync_records.png"
         assert win.grab().save(str(shot6)), f"Failed to save {shot6}"
 
+        # 9. Runtime log page (showing INFO / WARNING / ERROR + traceback highlight)
+        import logging
+
+        setup_runtime_logging(data_dir)
+        demo_logger = logging.getLogger("syncpulse.demo")
+        demo_logger.info("局域网 HTTP 服务已启动：0.0.0.0:18765")
+        demo_logger.info("开始扫描对比 | 模式=size_mtime | 策略=mirror_left | 局部勾选=2 项")
+        demo_logger.warning("传输中断，准备重试 (1/2) 项目文档/汇报PPT.pptx: ConnectionResetError")
+        try:
+            raise OSError("[WinError 32] 另一个程序正在使用此文件，进程无法访问。")
+        except OSError:
+            demo_logger.error("复制左→右失败 项目文档/锁定文件.xlsx", exc_info=True)
+        win.switch_page(3)
+        _pump(app)
+        shot9 = out_dir / "09_runtime_log.png"
+        assert win.grab().save(str(shot9)), f"Failed to save {shot9}"
+
         # 7. Sync record detail dialog
         detail_dlg = SyncRecordDetailDialog(sample_record, parent=win)
         detail_dlg.resize(940, 620)
@@ -331,6 +349,7 @@ def main() -> int:
         detail_dlg.close()
 
         win.close()
+        close_runtime_logging()
 
     for name in (
         "01_home_tasks.png",
@@ -341,6 +360,7 @@ def main() -> int:
         "06_sync_records.png",
         "07_record_detail.png",
         "08_move_resolution.png",
+        "09_runtime_log.png",
     ):
         p = out_dir / name
         print(f"SAVED: {p} ({p.stat().st_size} bytes)")

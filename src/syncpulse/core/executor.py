@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -21,6 +22,7 @@ from syncpulse.core.models import (
     utc_now_iso,
 )
 
+logger = logging.getLogger(__name__)
 DEFAULT_MAX_WORKERS = 4
 
 
@@ -43,6 +45,7 @@ def execute_diff_items(
 ) -> SyncResult:
     """Execute user-approved diff actions safely across both endpoints."""
     workers = max(1, min(8, int(max_workers)))
+    t0 = time.monotonic()
     started_at = utc_now_iso()
     result = SyncResult(task_id=task.id, started_at=started_at, finished_at=started_at)
     lock = threading.Lock()
@@ -95,6 +98,14 @@ def execute_diff_items(
 
     done_ops = 0
     bytes_done = 0
+    logger.info(
+        "开始执行同步 | 任务=%s | 策略=%s | 操作数=%d | 待传输=%dB | 并发=%d",
+        task.name,
+        task.default_strategy,
+        total_ops,
+        bytes_total,
+        workers,
+    )
 
     def _record_op_unlocked(
         item: DiffItem,
@@ -238,6 +249,9 @@ def execute_diff_items(
                 except (httpx.TransportError, ConnectionResetError, BrokenPipeError) as exc:
                     last_exc = exc
                     if attempt < 2:
+                        logger.warning(
+                            "传输中断，准备重试 (%d/2) %s: %s", attempt + 1, item.display_name, exc
+                        )
                         time.sleep(0.05 * (attempt + 1))
                         continue
                     raise
@@ -260,6 +274,7 @@ def execute_diff_items(
                 done_ops += 1
                 label = "复制左→右失败" if direction == "lr" else "复制右→左失败"
                 result.errors.append(f"{label} {item.display_name}: {exc}")
+                logger.error("%s %s: %s", label, item.display_name, exc)
                 _record_op_unlocked(item, action, expected_size, False, str(exc))
                 _emit_unlocked(phase, item.display_name)
 
@@ -275,6 +290,7 @@ def execute_diff_items(
                 _record_op(item, "copy_left_to_right", 0, True, "已创建目录")
             except Exception as exc:
                 result.errors.append(f"创建右侧目录失败 {item.display_name}: {exc}")
+                logger.error("创建右侧目录失败 %s: %s", item.display_name, exc)
                 _record_op(item, "copy_left_to_right", 0, False, str(exc))
 
         for item in mkdirs_rl:
@@ -287,6 +303,7 @@ def execute_diff_items(
                 _record_op(item, "copy_right_to_left", 0, True, "已创建目录")
             except Exception as exc:
                 result.errors.append(f"创建左侧目录失败 {item.display_name}: {exc}")
+                logger.error("创建左侧目录失败 %s: %s", item.display_name, exc)
                 _record_op(item, "copy_right_to_left", 0, False, str(exc))
 
         # Phase 1.5: in-place move/rename (zero retransfer)
@@ -316,6 +333,7 @@ def execute_diff_items(
                 raise
             except Exception as exc:
                 result.errors.append(f"移动右侧失败 {item.display_name}: {exc}")
+                logger.error("移动右侧失败 %s: %s", item.display_name, exc)
                 _record_op(item, "move_right_to_left_path", sz, False, str(exc))
 
         for item in moves_l_to_r_path:
@@ -344,6 +362,7 @@ def execute_diff_items(
                 raise
             except Exception as exc:
                 result.errors.append(f"移动左侧失败 {item.display_name}: {exc}")
+                logger.error("移动左侧失败 %s: %s", item.display_name, exc)
                 _record_op(item, "move_left_to_right_path", sz, False, str(exc))
 
         # Phase 2: stream copy files (bounded thread pool for small-file speedup)
@@ -384,6 +403,7 @@ def execute_diff_items(
                 _record_op(item, "delete_right", sz, True, note or "已删除右侧文件")
             except Exception as exc:
                 result.errors.append(f"删除右侧文件失败 {item.display_name}: {exc}")
+                logger.error("删除右侧文件失败 %s: %s", item.display_name, exc)
                 _record_op(item, "delete_right", sz, False, str(exc))
 
         for item in delete_dirs_r:
@@ -398,6 +418,7 @@ def execute_diff_items(
                 _record_op(item, "delete_right", 0, True, note or "已删除右侧目录")
             except Exception as exc:
                 result.errors.append(f"删除右侧目录失败 {item.display_name}: {exc}")
+                logger.error("删除右侧目录失败 %s: %s", item.display_name, exc)
                 _record_op(item, "delete_right", 0, False, str(exc))
 
         for item in delete_files_l:
@@ -413,6 +434,7 @@ def execute_diff_items(
                 _record_op(item, "delete_left", sz, True, note or "已删除左侧文件")
             except Exception as exc:
                 result.errors.append(f"删除左侧文件失败 {item.display_name}: {exc}")
+                logger.error("删除左侧文件失败 %s: %s", item.display_name, exc)
                 _record_op(item, "delete_left", sz, False, str(exc))
 
         for item in delete_dirs_l:
@@ -427,6 +449,7 @@ def execute_diff_items(
                 _record_op(item, "delete_left", 0, True, note or "已删除左侧目录")
             except Exception as exc:
                 result.errors.append(f"删除左侧目录失败 {item.display_name}: {exc}")
+                logger.error("删除左侧目录失败 %s: %s", item.display_name, exc)
                 _record_op(item, "delete_left", 0, False, str(exc))
 
     except _SyncCancelled:
@@ -437,5 +460,16 @@ def execute_diff_items(
     result.finished_at = utc_now_iso()
     if result.errors:
         result.success = False
+    elapsed = time.monotonic() - t0
+    if result.success:
+        logger.info("同步执行完成 | 任务=%s | 耗时=%.2fs | %s", task.name, elapsed, result.summary_text())
+    else:
+        logger.warning(
+            "同步执行结束(含异常/取消) | 任务=%s | 耗时=%.2fs | %s | 错误数=%d",
+            task.name,
+            elapsed,
+            result.summary_text(),
+            len(result.errors),
+        )
     _emit("完成", "")
     return result

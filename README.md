@@ -20,7 +20,7 @@
 
 ![SyncPulse 差异对比与手动选边工作台](docs/screenshots/03_diff_workbench.png)
 
-更多截图：[新建/编辑任务](docs/screenshots/02_task_editor.png) · [磁盘/目录局部勾选树](docs/screenshots/05_selective_tree.png) · [位置变化确认弹窗](docs/screenshots/08_move_resolution.png) · [持久化同步记录](docs/screenshots/06_sync_records.png) · [记录文件级明细](docs/screenshots/07_record_detail.png) · [局域网设备与配对码](docs/screenshots/04_lan_devices.png)
+更多截图：[新建/编辑任务](docs/screenshots/02_task_editor.png) · [磁盘/目录局部勾选树](docs/screenshots/05_selective_tree.png) · [位置变化确认弹窗](docs/screenshots/08_move_resolution.png) · [持久化同步记录](docs/screenshots/06_sync_records.png) · [记录文件级明细](docs/screenshots/07_record_detail.png) · [程序运行日志](docs/screenshots/09_runtime_log.png) · [局域网设备与配对码](docs/screenshots/04_lan_devices.png)
 
 ## 架构概览
 

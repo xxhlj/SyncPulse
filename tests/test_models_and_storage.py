@@ -195,3 +195,57 @@ def test_corrupt_history_json_is_backed_up(isolated_data_dir: Path) -> None:
     assert store.list_history() == []
     backups = list(isolated_data_dir.glob("history.json.corrupt.*"))
     assert len(backups) == 1
+
+
+def test_runtime_log_write_filter_redact_clear_and_export(
+    isolated_data_dir: Path, tmp_path: Path
+) -> None:
+    import logging
+
+    from syncpulse.storage.runtime_log import (
+        clear_runtime_log,
+        close_runtime_logging,
+        export_runtime_log,
+        read_runtime_log_entries,
+        setup_runtime_logging,
+    )
+
+    log_path = setup_runtime_logging(isolated_data_dir)
+    try:
+        test_logger = logging.getLogger("syncpulse.test_rt")
+        test_logger.info("常规启动信息 X-SyncPulse-Token: 987654 peer_token=987654")
+        test_logger.warning("警告：重试一次")
+        try:
+            raise ValueError("模拟磁盘异常")
+        except ValueError:
+            test_logger.error("执行步骤出错", exc_info=True)
+
+        assert log_path.exists()
+        raw = log_path.read_text(encoding="utf-8")
+        assert "987654" not in raw
+        assert "X-SyncPulse-Token: ***" in raw
+        assert "peer_token=***" in raw
+
+        err_entries = read_runtime_log_entries(log_path, level="ERROR")
+        assert len(err_entries) == 1
+        assert "执行步骤出错" in err_entries[0]
+        assert "Traceback" in err_entries[0]
+        assert "ValueError: 模拟磁盘异常" in err_entries[0]
+
+        warn_entries = read_runtime_log_entries(log_path, level="WARNING+")
+        assert len(warn_entries) == 2
+
+        kw_entries = read_runtime_log_entries(log_path, level="ALL", keyword="模拟磁盘")
+        assert len(kw_entries) == 1
+
+        dest = tmp_path / "exported" / "app.log"
+        line_count = export_runtime_log(log_path, dest)
+        assert line_count >= 4
+        assert "模拟磁盘异常" in dest.read_text(encoding="utf-8")
+
+        clear_runtime_log(log_path)
+        after_clear = read_runtime_log_entries(log_path, level="ALL")
+        assert len(after_clear) == 1
+        assert "运行日志已由用户清空" in after_clear[0]
+    finally:
+        close_runtime_logging()

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -18,6 +20,7 @@ from syncpulse.core.models import (
     StrategyChoice,
 )
 
+logger = logging.getLogger(__name__)
 MTIME_TOLERANCE_SECONDS = 2.0
 
 
@@ -298,7 +301,15 @@ def compare_endpoints(
     detect_moves: bool = True,
 ) -> tuple[list[DiffItem], list[str]]:
     """Scan both endpoints concurrently, compare entries, and apply the initial strategy."""
+    t0 = time.monotonic()
     compute_hash = compare_mode == "hash"
+    logger.info(
+        "开始扫描对比 | 模式=%s | 策略=%s | 移动检测=%s | 局部勾选=%d 项",
+        compare_mode,
+        strategy,
+        detect_moves,
+        len(selected_paths or []),
+    )
     with ThreadPoolExecutor(max_workers=2) as pool:
         fut_left = pool.submit(
             left_ep.scan,
@@ -336,6 +347,7 @@ def compare_endpoints(
             status = "modified_conflict"
             reason = f"校验失败: {exc}"
             warnings.append(f"对比 {rel_path} 时出错: {exc}")
+            logger.warning("对比条目异常 %s: %s", rel_path, exc)
 
         is_dir = bool(
             (left_entry.is_dir if left_entry is not None else False)
@@ -375,6 +387,14 @@ def compare_endpoints(
         )
 
     apply_strategy(items, strategy)
+    logger.info(
+        "扫描对比完成 | 耗时=%.2fs | 左侧=%d | 右侧=%d | 对比条目=%d | 警告=%d",
+        time.monotonic() - t0,
+        len(left_scan.entries),
+        len(right_scan.entries),
+        len(items),
+        len(warnings),
+    )
     return items, warnings
 
 

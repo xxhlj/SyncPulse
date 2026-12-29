@@ -93,6 +93,15 @@ uv run python scripts/capture_ui_screenshots.py
 
 ## 4. 迭代开发日志（时间倒序）
 
+### 2026-12-30 · #009 — 持久化滚动运行日志 + 全局异常捕获 + 内置「运行日志」查看页
+- **背景 / 目标**：用户需要查看程序运行日志与异常堆栈，便于定位问题并针对性处理。
+- **改动文件**：`src/syncpulse/storage/runtime_log.py`（新增）、`src/syncpulse/__main__.py`、`src/syncpulse/ui/app.py`、`src/syncpulse/core/diff_engine.py`、`src/syncpulse/core/executor.py`、`src/syncpulse/lan/server.py`、`src/syncpulse/lan/discovery.py`、`src/syncpulse/ui/dialogs/diff_sync_dialog.py`、`src/syncpulse/ui/main_window.py`、`tests/test_models_and_storage.py`、`tests/test_ui_smoke.py`、`scripts/capture_ui_screenshots.py`、`docs/screenshots/09_runtime_log.png`。
+- **关键实现**：
+  - `runtime_log.py`（纯 Python，无 PySide6 依赖）：写入 `<DATA_DIR>/logs/syncpulse.log`（5 MB × 5 份滚动保留）；`_PinRedactingFilter` 自动脱敏任何 `X-SyncPulse-Token`/`peer_token`/`lan_token`/`pin`；`install_exception_hooks()` 捕获主线程与工作线程未处理异常堆栈。
+  - 核心引擎（扫描耗时/对比异常）、执行器（操作数/重试警告/逐项失败/完成耗时）、局域网服务（启停/鉴权失败 IP/端口错误）与弹窗异常全面接入结构化日志。
+  - 主窗口新增「运行日志」页（`INFO`/`WARNING`/`ERROR` 语法着色、整条含堆栈筛选、关键词搜索、自动刷新、打开日志目录、导出、Windows 无锁安全清空）。
+- **遇到的坑**：首轮测试发现 `MainWindow.__init__` 中 `_build_ui()` 调用 `switch_page(0)` 早于 `_log_refresh_timer` 创建导致 `AttributeError`；将 `_log_refresh_timer` 初始化提前至 `_build_ui()` 前后全量 29 项测试通过。
+
 ### 2026-12-30 · #008 — 镜像模式极速直通 + 双盘并行扫描 + 非模态同步窗口
 - **背景 / 目标**：解决用户反馈的两大痛点：① 镜像模式走全量 `smart`（按需 SHA-256）+ 移动检测 + 串行扫描太慢且同步完还重扫；② 模态 `dlg.exec()` 锁死主程序，扫描/同步期间无法操作主界面或新建其他任务。
 - **改动文件**：`src/syncpulse/core/diff_engine.py`、`src/syncpulse/ui/dialogs/diff_sync_dialog.py`、`src/syncpulse/ui/widgets/task_card.py`、`src/syncpulse/ui/main_window.py`、`tests/test_ui_smoke.py`、`scripts/capture_ui_screenshots.py`、`docs/screenshots/01_home_tasks.png`。

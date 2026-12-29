@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QGuiApplication
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QFont,
+    QGuiApplication,
+    QSyntaxHighlighter,
+    QTextCharFormat,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,6 +26,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSpinBox,
@@ -37,6 +46,12 @@ from syncpulse.core.scheduler import TaskScheduler
 from syncpulse.lan.discovery import LanDiscovery
 from syncpulse.lan.server import LanServer, get_local_ips
 from syncpulse.storage.config_store import ConfigStore
+from syncpulse.storage.runtime_log import (
+    clear_runtime_log,
+    export_runtime_log,
+    read_runtime_log_entries,
+    setup_runtime_logging,
+)
 from syncpulse.storage.task_store import TaskStore
 from syncpulse.ui.dialogs.diff_sync_dialog import DiffSyncDialog
 from syncpulse.ui.dialogs.task_editor import TaskEditorDialog
@@ -47,6 +62,43 @@ from syncpulse.ui.theme import (
 )
 from syncpulse.ui.widgets.sync_record_dialog import SyncRecordDetailDialog
 from syncpulse.ui.widgets.task_card import TaskCard
+
+logger = logging.getLogger(__name__)
+
+
+class _LogSyntaxHighlighter(QSyntaxHighlighter):
+    """Highlight runtime log levels and traceback lines for rapid anomaly triage."""
+
+    def __init__(self, document) -> None:
+        super().__init__(document)
+        self._err_fmt = QTextCharFormat()
+        self._err_fmt.setForeground(QColor("#DC2626"))
+        self._err_fmt.setFontWeight(QFont.Weight.Bold)
+
+        self._trace_fmt = QTextCharFormat()
+        self._trace_fmt.setForeground(QColor("#B91C1C"))
+
+        self._warn_fmt = QTextCharFormat()
+        self._warn_fmt.setForeground(QColor("#B45309"))
+        self._warn_fmt.setFontWeight(QFont.Weight.DemiBold)
+
+        self._info_fmt = QTextCharFormat()
+        self._info_fmt.setForeground(QColor("#2563EB"))
+
+    def highlightBlock(self, text: str) -> None:
+        if "[ERROR]" in text or "[CRITICAL]" in text:
+            self.setFormat(0, len(text), self._err_fmt)
+        elif "[WARNING]" in text:
+            self.setFormat(0, len(text), self._warn_fmt)
+        elif (
+            text.startswith(("Traceback ", "  File ", "    "))
+            or text.endswith("Error")
+            or "Exception:" in text
+        ):
+            self.setFormat(0, len(text), self._trace_fmt)
+        elif "[INFO]" in text:
+            idx = text.find("[INFO]")
+            self.setFormat(idx, 6, self._info_fmt)
 
 
 class MainWindow(QMainWindow):
@@ -63,6 +115,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.config_store = config_store or ConfigStore()
         self.task_store = task_store or TaskStore()
+        self.runtime_log_path = setup_runtime_logging(self.task_store.history_path.parent)
         self.settings: AppSettings = self.config_store.load()
         self._start_services_enabled = start_services
 
@@ -91,6 +144,9 @@ class MainWindow(QMainWindow):
         self._filtered_history: list[SyncHistoryEntry] = []
         self._nav_buttons: list[QPushButton] = []
         self._open_sync_dialogs: dict[str, DiffSyncDialog] = {}
+        self._log_refresh_timer = QTimer(self)
+        self._log_refresh_timer.setInterval(2000)
+        self._log_refresh_timer.timeout.connect(self.refresh_runtime_log)
         self._build_ui()
         self.refresh_tasks()
         self.refresh_history()
@@ -106,6 +162,13 @@ class MainWindow(QMainWindow):
         self._peer_timer.timeout.connect(self.refresh_peers_table)
         if start_services:
             self._peer_timer.start()
+
+        logger.info(
+            "主窗口初始化完成 | 数据目录=%s | 任务数=%d | 服务自动启动=%s",
+            self.task_store.history_path.parent,
+            len(self.task_store.list_tasks()),
+            start_services,
+        )
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -134,7 +197,8 @@ class MainWindow(QMainWindow):
             ("同步任务", 0),
             ("局域网设备", 1),
             ("同步记录", 2),
-            ("设置", 3),
+            ("运行日志", 3),
+            ("设置", 4),
         ]
         for label, idx in nav_items:
             btn = QPushButton(label)
@@ -156,6 +220,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self._build_tasks_page())
         self.stack.addWidget(self._build_lan_page())
         self.stack.addWidget(self._build_logs_page())
+        self.stack.addWidget(self._build_runtime_log_page())
         self.stack.addWidget(self._build_settings_page())
         root.addWidget(self.stack, 1)
 
@@ -364,6 +429,138 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.logs_table, 1)
         return page
 
+    def _build_runtime_log_page(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(24, 22, 24, 20)
+        layout.setSpacing(12)
+
+        top = QHBoxLayout()
+        title_box = QVBoxLayout()
+        title = QLabel("运行日志")
+        title.setObjectName("PageTitle")
+        desc = QLabel(
+            "自动记录程序启动、扫描/同步过程、警告与异常堆栈"
+            f"（5 MB × 5 份滚动保留，绝不记录配对码） · 位置：{self.runtime_log_path}"
+        )
+        desc.setObjectName("PageSubtitle")
+        desc.setWordWrap(True)
+        title_box.addWidget(title)
+        title_box.addWidget(desc)
+        top.addLayout(title_box, 1)
+
+        btn_refresh = QPushButton("刷新")
+        btn_refresh.setObjectName("PrimaryButton")
+        btn_refresh.clicked.connect(self.refresh_runtime_log)
+        btn_open_dir = QPushButton("打开日志目录")
+        btn_open_dir.clicked.connect(self._open_runtime_log_dir)
+        btn_export = QPushButton("导出日志")
+        btn_export.clicked.connect(self._export_runtime_log)
+        btn_clear = QPushButton("清空日志")
+        btn_clear.setObjectName("DangerButton")
+        btn_clear.clicked.connect(self._clear_runtime_log)
+
+        top.addWidget(btn_refresh)
+        top.addWidget(btn_open_dir)
+        top.addWidget(btn_export)
+        top.addWidget(btn_clear)
+        layout.addLayout(top)
+
+        filter_row = QHBoxLayout()
+        self.log_level_filter = QComboBox()
+        self.log_level_filter.addItem("全部级别", "ALL")
+        self.log_level_filter.addItem("仅警告与错误 (WARNING+)", "WARNING+")
+        self.log_level_filter.addItem("仅错误 (ERROR)", "ERROR")
+        self.log_level_filter.addItem("普通信息 (INFO)", "INFO")
+        self.log_level_filter.currentIndexChanged.connect(self.refresh_runtime_log)
+
+        self.log_search_edit = QLineEdit()
+        self.log_search_edit.setPlaceholderText("搜索关键词、模块名、文件路径或异常堆栈…")
+        self.log_search_edit.textChanged.connect(self.refresh_runtime_log)
+
+        self.log_auto_refresh_check = QCheckBox("自动刷新")
+        self.log_auto_refresh_check.setChecked(True)
+        self.log_auto_refresh_check.toggled.connect(self._sync_log_timer_state)
+
+        self.log_count_label = QLabel("共 0 条")
+        self.log_count_label.setObjectName("PageSubtitle")
+
+        filter_row.addWidget(QLabel("级别:"))
+        filter_row.addWidget(self.log_level_filter)
+        filter_row.addWidget(self.log_search_edit, 1)
+        filter_row.addWidget(self.log_auto_refresh_check)
+        filter_row.addWidget(self.log_count_label)
+        layout.addLayout(filter_row)
+
+        self.runtime_log_view = QPlainTextEdit()
+        self.runtime_log_view.setReadOnly(True)
+        self.runtime_log_view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        mono_font = QFont("Consolas", 9)
+        mono_font.setStyleHint(QFont.StyleHint.Monospace)
+        self.runtime_log_view.setFont(mono_font)
+        self.runtime_log_view.setStyleSheet(
+            "QPlainTextEdit { background-color: #FFFFFF; border: 1px solid #E2E8F0; "
+            "border-radius: 8px; padding: 8px; color: #1E293B; }"
+        )
+        self._log_highlighter = _LogSyntaxHighlighter(self.runtime_log_view.document())
+        layout.addWidget(self.runtime_log_view, 1)
+        return page
+
+    def _sync_log_timer_state(self) -> None:
+        on_log_page = self.stack.currentIndex() == 3
+        if on_log_page and self.log_auto_refresh_check.isChecked():
+            if not self._log_refresh_timer.isActive():
+                self._log_refresh_timer.start()
+        elif self._log_refresh_timer.isActive():
+            self._log_refresh_timer.stop()
+
+    def refresh_runtime_log(self) -> None:
+        level = str(self.log_level_filter.currentData() or "ALL")
+        keyword = self.log_search_edit.text()
+        entries = read_runtime_log_entries(
+            self.runtime_log_path, level=level, keyword=keyword, max_entries=1000
+        )
+        self.log_count_label.setText(f"共 {len(entries)} 条")
+        text = "\n".join(entries) if entries else "（当前筛选条件下暂无日志记录）"
+        sb = self.runtime_log_view.verticalScrollBar()
+        at_bottom = sb.value() >= max(0, sb.maximum() - 4)
+        self.runtime_log_view.setPlainText(text)
+        if at_bottom:
+            sb.setValue(sb.maximum())
+
+    def _open_runtime_log_dir(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.runtime_log_path.parent)))
+
+    def _export_runtime_log(self) -> None:
+        default_name = str(self.runtime_log_path.parent / "syncpulse_runtime_export.log")
+        dest, _ = QFileDialog.getSaveFileName(
+            self, "导出运行日志", default_name, "日志文件 (*.log *.txt)"
+        )
+        if not dest:
+            return
+        try:
+            line_count = export_runtime_log(self.runtime_log_path, Path(dest))
+        except OSError as exc:
+            logger.error("导出运行日志失败: %s", exc)
+            QMessageBox.critical(self, "导出失败", f"无法写入日志文件：{exc}")
+            return
+        QMessageBox.information(self, "导出成功", f"已导出 {line_count} 行运行日志至：\n{dest}")
+
+    def _clear_runtime_log(self) -> None:
+        reply = QMessageBox.question(
+            self,
+            "确认清空运行日志",
+            "确定清空当前运行日志文件 syncpulse.log 吗？\n（不影响同步记录 history.json。）",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            clear_runtime_log(self.runtime_log_path)
+            self.refresh_runtime_log()
+        except OSError as exc:
+            QMessageBox.critical(self, "清空失败", f"无法清空日志文件：{exc}")
+
     def _build_settings_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -424,6 +621,9 @@ class MainWindow(QMainWindow):
             self.refresh_peers_table()
         elif index == 2:
             self.refresh_history()
+        elif index == 3:
+            self.refresh_runtime_log()
+        self._sync_log_timer_state()
 
     def refresh_tasks(self) -> None:
         # Clear existing widgets except final stretch
@@ -611,6 +811,11 @@ class MainWindow(QMainWindow):
         )
         if dlg.exec() == TaskEditorDialog.DialogCode.Accepted and dlg.saved_task is not None:
             self.task_store.upsert_task(dlg.saved_task)
+            logger.info(
+                "新建同步任务 | 名称=%s | 策略=%s",
+                dlg.saved_task.name,
+                dlg.saved_task.default_strategy,
+            )
             self.refresh_tasks()
 
     def _guard_running_task(self, task_id: str) -> bool:
@@ -639,6 +844,11 @@ class MainWindow(QMainWindow):
         )
         if dlg.exec() == TaskEditorDialog.DialogCode.Accepted and dlg.saved_task is not None:
             self.task_store.upsert_task(dlg.saved_task)
+            logger.info(
+                "更新同步任务 | 名称=%s | 策略=%s",
+                dlg.saved_task.name,
+                dlg.saved_task.default_strategy,
+            )
             self.refresh_tasks()
 
     def delete_task(self, task_id: str) -> None:
@@ -655,6 +865,7 @@ class MainWindow(QMainWindow):
         )
         if reply == QMessageBox.StandardButton.Yes:
             self.task_store.delete_task(task_id)
+            logger.info("删除同步任务 | 名称=%s", task.name)
             self.refresh_tasks()
 
     def toggle_task_schedule(self, task_id: str) -> None:
@@ -713,6 +924,11 @@ class MainWindow(QMainWindow):
         return self._launch_sync_window(task, fast_direct_mirror=False)
 
     def _launch_sync_window(self, task: SyncTask, fast_direct_mirror: bool) -> DiffSyncDialog:
+        logger.info(
+            "打开同步窗口 | 任务=%s | 模式=%s",
+            task.name,
+            "直接镜像同步" if fast_direct_mirror else "差异对比与同步",
+        )
         dlg = DiffSyncDialog(
             task=task,
             task_store=self.task_store,
@@ -767,6 +983,7 @@ class MainWindow(QMainWindow):
                             task.id, [i.rel_path for i in after_items if not i.is_dir]
                         )
             except Exception as exc:
+                logger.exception("定时同步异常 | 任务=%s | 错误=%s", task.name, exc)
                 self.task_store.record_sync_failure(task, str(exc), trigger="scheduled")
             finally:
                 left_ep.close()
@@ -873,6 +1090,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "已保存", "设置已保存并生效。")
 
     def closeEvent(self, event) -> None:
+        self._log_refresh_timer.stop()
         for dlg in list(self._open_sync_dialogs.values()):
             dlg.close()
         self._peer_timer.stop()

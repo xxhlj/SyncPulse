@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from pathlib import PurePosixPath
 
@@ -54,6 +55,8 @@ from syncpulse.ui.theme import (
 )
 from syncpulse.ui.widgets.move_resolution_dialog import MoveResolutionDialog
 from syncpulse.ui.widgets.selective_tree_dialog import SelectiveTreeDialog
+
+logger = logging.getLogger(__name__)
 
 
 class _ScanWorker(QThread):
@@ -530,6 +533,7 @@ class DiffSyncDialog(QDialog):
         self._show_result_banner("\n".join(lines), level=level)
 
     def _on_fast_mirror_failed(self, error: str) -> None:
+        logger.error("直接镜像同步失败 | 任务=%s | 错误=%s", self.task.name, error)
         self.progress_bar.setRange(0, 100)
         self.progress_label.setText("直接镜像同步失败")
         self.task_store.record_sync_failure(self.task, error, trigger="manual")
@@ -600,6 +604,7 @@ class DiffSyncDialog(QDialog):
             self._refresh_table()
 
     def _on_scan_failed(self, error: str) -> None:
+        logger.error("扫描对比失败 | 任务=%s | 错误=%s", self.task.name, error)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.progress_label.setText("扫描失败")
@@ -889,6 +894,7 @@ class DiffSyncDialog(QDialog):
         self.start_scan()
 
     def _on_exec_failed(self, error: str) -> None:
+        logger.error("同步执行异常 | 任务=%s | 错误=%s", self.task.name, error)
         self.progress_label.setText("执行失败")
         self.task_store.record_sync_failure(self.task, error, trigger="manual")
         latest = self.task_store.get_task(self.task.id)
@@ -899,6 +905,7 @@ class DiffSyncDialog(QDialog):
         QMessageBox.critical(self, "同步执行异常", error)
 
     def _cancel_active_operation(self) -> None:
+        logger.info("用户请求取消任务操作 | 任务=%s", self.task.name)
         self._cancel_event.set()
         self.progress_label.setText("正在取消…")
 
