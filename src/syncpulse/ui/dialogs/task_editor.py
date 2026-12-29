@@ -244,17 +244,12 @@ class TaskEditorDialog(QDialog):
             ):
                 QMessageBox.warning(self, "提示", "请先填写右侧局域网设备的 IP 和配对码（PIN）。")
                 return
-            left_opt = (
-                left_cfg
-                if (
-                    left_cfg.path
-                    and (
-                        left_cfg.endpoint_type != "lan"
-                        or (left_cfg.peer_host and left_cfg.peer_token)
-                    )
-                )
-                else left_cfg.model_copy(update={"path": ""})
-            )
+            if left_cfg.endpoint_type == "local":
+                left_opt = left_cfg
+            elif left_cfg.path and left_cfg.peer_host and left_cfg.peer_token:
+                left_opt = left_cfg
+            else:
+                left_opt = left_cfg.model_copy(update={"path": ""})
             right_opt = right_cfg if right_cfg.path else None
         else:
             if left_cfg.endpoint_type == "lan" and (
@@ -267,8 +262,10 @@ class TaskEditorDialog(QDialog):
                 not right_cfg.peer_host or not right_cfg.peer_token
             ):
                 right_opt = None
+            elif left_cfg.path and (right_cfg.endpoint_type == "local" or right_cfg.path):
+                right_opt = right_cfg
             else:
-                right_opt = right_cfg if (right_cfg.path and left_cfg.path) else None
+                right_opt = None
 
         dlg = SelectiveTreeDialog(
             left_cfg=left_opt,

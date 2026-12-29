@@ -20,7 +20,10 @@ from syncpulse.ui.dialogs.diff_sync_dialog import DiffSyncDialog
 from syncpulse.ui.dialogs.task_editor import TaskEditorDialog
 from syncpulse.ui.main_window import MainWindow
 from syncpulse.ui.widgets.move_resolution_dialog import MoveResolutionDialog
-from syncpulse.ui.widgets.selective_tree_dialog import SelectiveTreeDialog
+from syncpulse.ui.widgets.selective_tree_dialog import (
+    SelectiveTreeDialog,
+    _compute_initial_browse_root,
+)
 from syncpulse.ui.widgets.sync_record_dialog import SyncRecordDetailDialog
 
 
@@ -249,13 +252,41 @@ def test_selective_tree_dual_pane_and_select_all(tmp_path: Path) -> None:
         assert sa.checkState() == Qt.CheckState.Unchecked
         assert dlg.get_selected_paths() == []
 
-        # Re-select all for confirm check, pick R_target, and create subfolder via SyncEndpoint
+        # Re-select all for confirm check, pick R_target, and verify single-choice checkboxes
         sa.click()
         r_target_path = str(right / "R_target")
         assert dlg.target_pane is not None
+        assert dlg.target_pane.drive_combo.count() >= 1
+        assert _compute_initial_browse_root("D:\\PDF、word转换器") == "D:\\"
+        assert _compute_initial_browse_root("C:\\a\\b\\c\\d") == "C:\\a\\b\\c\\d"
+
         assert dlg.target_pane.select_path(r_target_path)
         assert dlg.target_pane.selected_path == r_target_path
 
+        # Verify single-choice checkable nodes & fallback to root on uncheck
+        r_root = dlg.target_pane.tree.topLevelItem(0)
+        assert r_root is not None
+        assert bool(r_root.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+        assert r_root.checkState(0) == Qt.CheckState.Unchecked
+        r_other_node = None
+        r_target_node = None
+        for i in range(r_root.childCount()):
+            child = r_root.child(i)
+            if child.text(0) == "R_other":
+                r_other_node = child
+            elif child.text(0) == "R_target":
+                r_target_node = child
+        assert r_target_node is not None and r_other_node is not None
+        assert r_target_node.checkState(0) == Qt.CheckState.Checked
+        r_other_node.setCheckState(0, Qt.CheckState.Checked)
+        assert dlg.target_pane.selected_path == str(right / "R_other")
+        assert r_target_node.checkState(0) == Qt.CheckState.Unchecked
+        r_other_node.setCheckState(0, Qt.CheckState.Unchecked)
+        assert dlg.target_pane.selected_path == str(right)
+        assert r_root.checkState(0) == Qt.CheckState.Checked
+
+        # Re-select R_target and create subfolder via SyncEndpoint
+        assert dlg.target_pane.select_path(r_target_path)
         created_path = dlg.target_pane.create_subfolder("新备份目录")
         assert created_path == str(right / "R_target" / "新备份目录")
         assert (right / "R_target" / "新备份目录").is_dir()
@@ -266,6 +297,20 @@ def test_selective_tree_dual_pane_and_select_all(tmp_path: Path) -> None:
         assert sorted(dlg.selected_paths) == ["L_file.txt", "L_only_dir"]
     finally:
         dlg.close()
+
+    # 1b. Empty local right_cfg still opens a live target_pane with available drives
+    dlg_empty_r = SelectiveTreeDialog(
+        left_cfg=left_cfg,
+        right_cfg=EndpointConfig(endpoint_type="local", path=""),
+        initial_selected=[],
+        strategy="backup_left_to_right",
+    )
+    try:
+        assert dlg_empty_r.target_pane is not None
+        assert dlg_empty_r.target_pane.drive_combo.count() >= 1
+        assert bool(dlg_empty_r.target_pane.selected_path)
+    finally:
+        dlg_empty_r.close()
 
     # 2. Right -> Left: roles swap cleanly
     dlg_rl = SelectiveTreeDialog(

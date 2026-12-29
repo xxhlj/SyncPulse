@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
@@ -87,6 +88,23 @@ def _display_node_label(path: str) -> str:
         return f"{norm} (磁盘根目录)"
     name = PureWindowsPath(norm).name
     return name if name else norm
+
+
+def _compute_initial_browse_root(path: str) -> str:
+    """Open shallow drive folders at their drive root so sibling folders stay visible."""
+    norm = normalize_windows_path(path)
+    if not norm:
+        return ""
+    p = PureWindowsPath(norm)
+    anchor = normalize_windows_path(p.anchor) if p.anchor else ""
+    if anchor and _is_drive_root(anchor):
+        try:
+            rel_parts = p.relative_to(PureWindowsPath(anchor)).parts
+        except ValueError:
+            return norm
+        if len(rel_parts) <= 2:
+            return anchor
+    return norm
 
 
 class _TriStateSelectAllCheckBox(QCheckBox):
@@ -543,7 +561,7 @@ class _SourceCheckPane(QFrame):
 
 
 class _TargetDirPane(QFrame):
-    """Independent single-side destination directory browser with Up & New Folder."""
+    """Independent single-side checkable destination directory browser with drive switcher."""
 
     target_changed = Signal(str)
 
@@ -552,19 +570,46 @@ class _TargetDirPane(QFrame):
         badge_text: str,
         badge_object_name: str,
         cfg: EndpointConfig,
+        preferred_exclude_drive: str = "",
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("Card")
         self._cfg = cfg
+        self._updating_checks = False
+        self._warnings: list[str] = []
+
+        can_connect = cfg.endpoint_type == "local" or (
+            cfg.endpoint_type == "lan" and bool(cfg.peer_host) and bool(cfg.peer_token)
+        )
+        self._ep: SyncEndpoint | None = create_endpoint(cfg) if can_connect else None
+        self._drives: list[dict[str, Any]] = []
+        if self._ep is not None:
+            try:
+                self._drives = self._ep.list_drives()
+            except Exception:
+                self._drives = []
+
         initial_root = normalize_windows_path(cfg.path)
         if cfg.target_kind == "file" and initial_root:
             parent_p = _parent_dir(initial_root)
             initial_root = parent_p if parent_p else initial_root
-        self._browse_root = initial_root
-        self.selected_path = initial_root
-        self._ep: SyncEndpoint | None = create_endpoint(cfg) if initial_root else None
-        self._warnings: list[str] = []
+
+        if not initial_root and self._drives:
+            excl_l = normalize_windows_path(preferred_exclude_drive).lower()
+            chosen = ""
+            for drv in self._drives:
+                d_path = normalize_windows_path(str(drv.get("path", "")))
+                if d_path and d_path.lower() != excl_l:
+                    chosen = d_path
+                    break
+            if not chosen:
+                chosen = normalize_windows_path(str(self._drives[0].get("path", "")))
+            self.selected_path = chosen
+            self._browse_root = chosen
+        else:
+            self.selected_path = initial_root
+            self._browse_root = _compute_initial_browse_root(initial_root)
 
         self._build_ui(badge_text, badge_object_name)
         self._reload_tree(select_path=self.selected_path)
@@ -589,13 +634,30 @@ class _TargetDirPane(QFrame):
         hdr_row.addWidget(self.btn_new_folder)
         layout.addLayout(hdr_row)
 
-        # Current target path readout
+        # Drive switcher + current target path readout
         target_row = QHBoxLayout()
         target_row.setSpacing(6)
+        self.drive_label = QLabel("磁盘:")
+        self.drive_combo = QComboBox()
+        self.drive_combo.setMinimumWidth(115)
+        for drv in self._drives:
+            d_path = normalize_windows_path(str(drv.get("path", "")))
+            if not d_path:
+                continue
+            d_name = str(drv.get("name", d_path))
+            self.drive_combo.addItem(d_name, d_path)
+        self.drive_combo.currentIndexChanged.connect(self._on_drive_changed)
+        has_drives = self.drive_combo.count() > 0
+        self.drive_label.setVisible(has_drives)
+        self.drive_combo.setVisible(has_drives)
+        target_row.addWidget(self.drive_label)
+        target_row.addWidget(self.drive_combo)
+
         target_row.addWidget(QLabel("目标目录:"))
         self.target_path_edit = QLineEdit()
         self.target_path_edit.setReadOnly(True)
         self.target_path_edit.setText(self.selected_path)
+        self.target_path_edit.setToolTip(self.selected_path)
         target_row.addWidget(self.target_path_edit, 1)
         layout.addLayout(target_row)
 
@@ -617,7 +679,7 @@ class _TargetDirPane(QFrame):
         self.search_edit.textChanged.connect(self._apply_filter)
         layout.addWidget(self.search_edit)
 
-        # Framed directory tree (directories only)
+        # Framed directory tree (single-choice checkable directories only)
         tree_container = QFrame()
         tree_container.setObjectName("TreeContainer")
         tc_layout = QVBoxLayout(tree_container)
@@ -628,7 +690,7 @@ class _TargetDirPane(QFrame):
         bar.setObjectName("TreeSelectAllBar")
         bl = QHBoxLayout(bar)
         bl.setContentsMargins(10, 7, 10, 7)
-        bar_lbl = QLabel("单击选中同步目标目录（仅显示文件夹）")
+        bar_lbl = QLabel("勾选要同步到的目标目录（单选，仅显示文件夹）")
         bar_lbl.setStyleSheet("font-weight: 600; color: #334155;")
         bl.addWidget(bar_lbl)
         bl.addStretch()
@@ -636,15 +698,15 @@ class _TargetDirPane(QFrame):
 
         self.tree = QTreeWidget()
         self.tree.setColumnCount(2)
-        self.tree.setHeaderLabels(["目录名称", "状态"])
+        self.tree.setHeaderLabels(["目录名称（勾选即选为目标）", "状态"])
         self.tree.setAlternatingRowColors(True)
         self.tree.setUniformRowHeights(True)
         hdr_view = self.tree.header()
         hdr_view.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hdr_view.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.itemExpanded.connect(self._on_item_expanded)
-        self.tree.itemSelectionChanged.connect(self._on_selection_changed)
-        self.tree.itemClicked.connect(self._on_item_clicked)
+        self.tree.itemChanged.connect(self._on_item_changed)
+        self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         tc_layout.addWidget(self.tree, 1)
 
         layout.addWidget(tree_container, 1)
@@ -685,6 +747,13 @@ class _TargetDirPane(QFrame):
         node.setData(0, _ROLE_FULL_PATH, normalize_windows_path(full_path))
         node.setData(0, _ROLE_IS_DIR, True)
         node.setData(0, _ROLE_LOADED, False)
+        node.setFlags(
+            node.flags()
+            | Qt.ItemFlag.ItemIsUserCheckable
+            | Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+        )
+        node.setCheckState(0, Qt.CheckState.Unchecked)
         placeholder = QTreeWidgetItem(["正在加载…"])
         placeholder.setData(0, _ROLE_PLACEHOLDER, True)
         node.addChild(placeholder)
@@ -695,15 +764,49 @@ class _TargetDirPane(QFrame):
             return
         if node.data(0, _ROLE_LOADED) and not force_reload:
             return
-        full_path = str(node.data(0, _ROLE_FULL_PATH) or "")
-        while node.childCount() > 0:
-            node.removeChild(node.child(0))
-        for entry in self._fetch_subdirs(full_path):
-            node.addChild(self._create_dir_node(entry["name"], entry["full_path"]))
-        node.setData(0, _ROLE_LOADED, True)
+        prev = self._updating_checks
+        self._updating_checks = True
+        try:
+            full_path = str(node.data(0, _ROLE_FULL_PATH) or "")
+            while node.childCount() > 0:
+                node.removeChild(node.child(0))
+            for entry in self._fetch_subdirs(full_path):
+                node.addChild(self._create_dir_node(entry["name"], entry["full_path"]))
+            node.setData(0, _ROLE_LOADED, True)
+        finally:
+            self._updating_checks = prev
+
+    def _sync_drive_combo(self, path: str) -> None:
+        if self.drive_combo.count() == 0 or not path:
+            return
+        anchor = normalize_windows_path(PureWindowsPath(normalize_windows_path(path)).anchor)
+        anchor_l = anchor.lower()
+        self.drive_combo.blockSignals(True)
+        try:
+            for i in range(self.drive_combo.count()):
+                data = normalize_windows_path(str(self.drive_combo.itemData(i) or ""))
+                if data.lower() == anchor_l:
+                    self.drive_combo.setCurrentIndex(i)
+                    break
+        finally:
+            self.drive_combo.blockSignals(False)
+
+    def _on_drive_changed(self, index: int) -> None:
+        drive_path = normalize_windows_path(str(self.drive_combo.itemData(index) or ""))
+        if drive_path:
+            self.switch_drive(drive_path)
+
+    def switch_drive(self, drive_path: str) -> None:
+        """Switch the target directory browser to another disk root."""
+        norm = normalize_windows_path(drive_path)
+        if not norm:
+            return
+        self._browse_root = norm
+        self.selected_path = norm
+        self._reload_tree(select_path=norm)
 
     def _reload_tree(self, select_path: str) -> None:
-        self.tree.blockSignals(True)
+        self._updating_checks = True
         try:
             self.tree.clear()
             if not self._browse_root:
@@ -719,7 +822,7 @@ class _TargetDirPane(QFrame):
             target_node = self._expand_to_path(root_node, select_path) or root_node
             self._set_selected_node(target_node)
         finally:
-            self.tree.blockSignals(False)
+            self._updating_checks = False
         self.btn_up.setEnabled(_parent_dir(self._browse_root) is not None)
         self.target_changed.emit(self.selected_path)
 
@@ -759,6 +862,7 @@ class _TargetDirPane(QFrame):
         if node.data(0, _ROLE_PLACEHOLDER):
             return
         node.setText(1, "")
+        node.setCheckState(0, Qt.CheckState.Unchecked)
         for i in range(node.childCount()):
             self._clear_markers(node.child(i))
 
@@ -766,36 +870,44 @@ class _TargetDirPane(QFrame):
         full_path = str(node.data(0, _ROLE_FULL_PATH) or "")
         if not full_path:
             return
-        self.selected_path = normalize_windows_path(full_path)
-        self.target_path_edit.setText(self.selected_path)
-        self.target_path_edit.setToolTip(self.selected_path)
-        for i in range(self.tree.topLevelItemCount()):
-            top = self.tree.topLevelItem(i)
-            if top is not None:
-                self._clear_markers(top)
-        node.setText(1, "当前目标目录")
-        node.setForeground(1, QColor("#15803D"))
-        self.tree.setCurrentItem(node)
-        node.setSelected(True)
+        prev = self._updating_checks
+        self._updating_checks = True
+        try:
+            self.selected_path = normalize_windows_path(full_path)
+            self.target_path_edit.setText(self.selected_path)
+            self.target_path_edit.setToolTip(self.selected_path)
+            for i in range(self.tree.topLevelItemCount()):
+                top = self.tree.topLevelItem(i)
+                if top is not None:
+                    self._clear_markers(top)
+            node.setCheckState(0, Qt.CheckState.Checked)
+            node.setText(1, "当前目标目录")
+            node.setForeground(1, QColor("#15803D"))
+            self.tree.setCurrentItem(node)
+            node.setSelected(True)
+            self._sync_drive_combo(self.selected_path)
+        finally:
+            self._updating_checks = prev
 
     def _on_item_expanded(self, item: QTreeWidgetItem) -> None:
         self._ensure_loaded(item)
 
-    def _on_item_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
-        if item.data(0, _ROLE_PLACEHOLDER):
+    def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        if self._updating_checks or column != 0 or item.data(0, _ROLE_PLACEHOLDER):
             return
-        self.tree.blockSignals(True)
-        try:
+        state = item.checkState(0)
+        if state == Qt.CheckState.Checked:
             self._set_selected_node(item)
-        finally:
-            self.tree.blockSignals(False)
-        self.target_changed.emit(self.selected_path)
+            self.target_changed.emit(self.selected_path)
+        elif state == Qt.CheckState.Unchecked:
+            item_path = normalize_windows_path(str(item.data(0, _ROLE_FULL_PATH) or ""))
+            if item_path.lower() == self.selected_path.lower():
+                root = self.tree.topLevelItem(0)
+                if root is not None:
+                    self._set_selected_node(root)
+                    self.target_changed.emit(self.selected_path)
 
-    def _on_selection_changed(self) -> None:
-        items = self.tree.selectedItems()
-        if not items:
-            return
-        item = items[0]
+    def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
         if item.data(0, _ROLE_PLACEHOLDER):
             return
         self._set_selected_node(item)
@@ -1028,14 +1140,35 @@ class SelectiveTreeDialog(QDialog):
 
         has_left = bool(self._left_cfg.path)
         has_right = self._right_cfg is not None and bool(self._right_cfg.path)
+        left_target_ready = self._left_cfg.endpoint_type == "local" or (
+            has_left and bool(self._left_cfg.peer_host) and bool(self._left_cfg.peer_token)
+        )
+        right_target_ready = self._right_cfg is not None and (
+            self._right_cfg.endpoint_type == "local"
+            or (
+                has_right
+                and bool(self._right_cfg.peer_host)
+                and bool(self._right_cfg.peer_token)
+            )
+        )
 
         if self._strategy in ("backup_left_to_right", "mirror_left"):
             left_pane = _SourceCheckPane(
                 "左侧 · 勾选同步内容", "BadgeBlue", self._left_cfg, self._initial_selected
             )
             right_pane: QFrame
-            if has_right and self._right_cfg is not None:
-                right_pane = _TargetDirPane("右侧 · 选择目标目录", "BadgeGreen", self._right_cfg)
+            if right_target_ready and self._right_cfg is not None:
+                src_anchor = (
+                    PureWindowsPath(normalize_windows_path(self._left_cfg.path)).anchor
+                    if self._left_cfg.path
+                    else ""
+                )
+                right_pane = _TargetDirPane(
+                    "右侧 · 选择目标目录",
+                    "BadgeGreen",
+                    self._right_cfg,
+                    preferred_exclude_drive=src_anchor,
+                )
                 right_pane.target_changed.connect(self._on_target_changed)
                 self.target_pane = right_pane
             else:
@@ -1051,8 +1184,18 @@ class SelectiveTreeDialog(QDialog):
 
         elif self._strategy in ("backup_right_to_left", "mirror_right"):
             left_pane_t: QFrame
-            if has_left:
-                left_pane_t = _TargetDirPane("左侧 · 选择目标目录", "BadgeGreen", self._left_cfg)
+            if left_target_ready:
+                src_anchor = (
+                    PureWindowsPath(normalize_windows_path(self._right_cfg.path)).anchor
+                    if (self._right_cfg is not None and self._right_cfg.path)
+                    else ""
+                )
+                left_pane_t = _TargetDirPane(
+                    "左侧 · 选择目标目录",
+                    "BadgeGreen",
+                    self._left_cfg,
+                    preferred_exclude_drive=src_anchor,
+                )
                 left_pane_t.target_changed.connect(self._on_target_changed)
                 self.target_pane = left_pane_t
             else:
