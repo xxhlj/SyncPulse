@@ -407,8 +407,13 @@ def test_non_modal_sync_window_and_fast_direct_mirror(
     try:
         dlg = win.open_diff_sync_dialog(task.id, confirm_fast_mirror=False)
         assert dlg is not None
+        assert dlg.parent() is None
         assert not dlg.isModal()
         assert dlg.windowModality() == Qt.WindowModality.NonModal
+        flags = dlg.windowFlags()
+        assert bool(flags & Qt.WindowType.WindowMinimizeButtonHint)
+        assert bool(flags & Qt.WindowType.WindowMaximizeButtonHint)
+        assert not bool(flags & Qt.WindowType.WindowStaysOnTopHint)
         assert task.id in win._open_sync_dialogs
 
         # MainWindow stays completely unblocked while fast mirror runs

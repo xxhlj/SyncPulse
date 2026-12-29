@@ -188,6 +188,17 @@ class DiffSyncDialog(QDialog):
         parent=None,
     ) -> None:
         super().__init__(parent)
+        if parent is None:
+            self.setWindowFlags(
+                Qt.WindowType.Window
+                | Qt.WindowType.WindowTitleHint
+                | Qt.WindowType.WindowSystemMenuHint
+                | Qt.WindowType.WindowMinimizeButtonHint
+                | Qt.WindowType.WindowMaximizeButtonHint
+                | Qt.WindowType.WindowCloseButtonHint
+            )
+            self.setWindowModality(Qt.WindowModality.NonModal)
+            self.setModal(False)
         self.task = task
         self.task_store = task_store
         self._prompt_on_moves = prompt_on_moves

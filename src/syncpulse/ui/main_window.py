@@ -936,7 +936,14 @@ class MainWindow(QMainWindow):
             fast_direct_mirror=fast_direct_mirror,
             parent=None,
         )
-        dlg.setWindowFlag(Qt.WindowType.Window, True)
+        dlg.setWindowFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.WindowSystemMenuHint
+            | Qt.WindowType.WindowMinimizeButtonHint
+            | Qt.WindowType.WindowMaximizeButtonHint
+            | Qt.WindowType.WindowCloseButtonHint
+        )
         dlg.setWindowModality(Qt.WindowModality.NonModal)
         dlg.setModal(False)
         dlg.sync_completed.connect(lambda _res: (self.refresh_tasks(), self.refresh_history()))
