@@ -49,6 +49,7 @@
   - [x] **Phase 7（并发传输池 + 位置变化检测与确认弹窗 + LAN `/api/v1/move`）**：`executor.py` 阶段 2 引入 `ThreadPoolExecutor(max_workers=4)` 并发复制；严格 1:1 非空 SHA-256 移动检测 + `sync_state.json` 基线提示 + 弹窗 `MoveResolutionDialog` 让用户确认以哪边位置为准；新增 `POST /api/v1/move` 零重传原地移动（防覆盖/防 `..`/支持 Windows 大小写重命名/兼容旧对端回退）
   - [x] **Phase 8（仅备份同步策略）**：新增 `backup_left_to_right` 与 `backup_right_to_left`（只增改目标端，绝不删除目标端独有文件）；首页绿/蓝徽章区分仅备份与镜像，任务编辑器置顶仅备份，差异工作台与目录右键菜单均支持一键切换
   - [x] **Phase 9（左右独立双栏勾选 + 目标目录选择 + 框架全选框 + 目标复选框/切盘）**：重构 `SelectiveTreeDialog` 为左右独立双栏（不再混显「仅左侧/仅右侧」），随策略自动切换源端勾选树与目标目录树；源端树顶部内置三态「全选（当前端全部内容）」复选框；目标端树同步升级为**单选复选框树**（`☐`/`☑` 勾选即选为目标，取消自动回退根）+ **「磁盘:」切换下拉框**（本机/LAN 通用）+ **浅路径默认展开到盘符根** + **本机目标为空时直接拉起可用磁盘** + 「上级目录」与经 `SyncEndpoint.ensure_dir` 的「新建文件夹…」；`TaskEditorDialog` 与 `DiffSyncDialog` 同步回填目标目录与类型
+  - [x] **Phase 10（极速直接镜像 + 双盘并行扫描 + 非模态同步窗口）**：`compare_endpoints` 改为 `ThreadPoolExecutor(max_workers=2)` 并行扫描双端；镜像任务卡片提供「直接镜像同步」（主按钮，简短确认后走 `_FastMirrorWorker`：仅 `size_mtime` 元数据快比、跳过 SHA-256 与移动检测、不渲染大表、完事不重扫、非阻塞结果条）+「对比」（可选完整预览）；`DiffSyncDialog` 改为非模态独立窗口，扫描/同步期间主窗口可自由点击、切页与新建同步任务
 
 ---
 
@@ -66,6 +67,7 @@
 10. **并发传输 + 位置移动检测与确认**：`executor.py` 使用有界 `ThreadPoolExecutor`（默认 4 并发）加速小文件复制，并用锁保护统计/明细/进度。内容不变位置变化仅对非空且严格 1:1 SHA-256 匹配的文件识别为 `moved`（跳过 0 字节和重复哈希副本）；在 UI 扫描完成时**弹窗询问用户以哪边位置为准**（`MoveResolutionDialog`），无人值守定时任务对未知方向默认 `skip`；用户已批准新增向后兼容 `POST /api/v1/move`（拦截 `..`、拒绝覆盖不同文件、支持 Windows 大小写重命名、遇旧对端安全回退复制+删除）。
 11. **仅备份策略（只增改、绝不删除）**：`SyncStrategy` 与 `StrategyChoice` 新增 `backup_left_to_right` / `backup_right_to_left`，保持既有镜像/双向策略 100% 兼容。仅备份模式下目标端独有文件强制 `skip`，绝不生成删除操作。
 12. **左右独立双栏选择 + 目标目录指定 + 框架全选框 + 目标复选框与切盘（2026-12-30）**：`SelectiveTreeDialog` 彻底取消单树混显，改为左右独立双栏（左→右时左树勾选同步内容、右树选/建目标目录；右→左反之；双向合并两树各自独立展示并联动同名相对路径）。源端树框顶部集成三态「全选」复选框（`_TriStateSelectAllCheckBox` 点击在全选/全不选间切换，程序态显示半选）；目标端目录树每项提供**单选复选框**、**「磁盘:」下拉切换**（经 `SyncEndpoint.list_drives`）、浅层路径（`depth <= 2`）默认以盘符根打开保留同盘兄弟目录可见，且本机目标为空时直接进入可浏览状态；新建文件夹一律经 `SyncEndpoint.ensure_dir` 执行（严守 UI 分层不变量）。
+13. **极速直接镜像（1A/2A）与非模态同步窗口（2026-12-30）**：镜像任务（`mirror_left`/`mirror_right`）主按钮为「直接镜像同步」，弹一句简短确认（方向 + 删除策略）后立即走 `_FastMirrorWorker`：`compare_mode="size_mtime"` + `detect_moves=False` 并行快扫元数据（跳过慢速 SHA-256 与大表渲染），直接执行 `execute_diff_items`，结束后仅用窗口内 `result_banner` 非阻塞汇报且不二次重扫；卡片另保留「对比」按钮供按需预览。所有 `DiffSyncDialog` 均以非模态独立窗口打开（`parent=None` + `Qt.WindowType.Window` + `NonModal`），按 `task_id` 追踪防重复打开，运行中拦截同任务编辑/删除，主程序全程可操作与新建任务。
 
 ---
 

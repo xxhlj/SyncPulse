@@ -93,6 +93,15 @@ uv run python scripts/capture_ui_screenshots.py
 
 ## 4. 迭代开发日志（时间倒序）
 
+### 2026-12-30 · #008 — 镜像模式极速直通 + 双盘并行扫描 + 非模态同步窗口
+- **背景 / 目标**：解决用户反馈的两大痛点：① 镜像模式走全量 `smart`（按需 SHA-256）+ 移动检测 + 串行扫描太慢且同步完还重扫；② 模态 `dlg.exec()` 锁死主程序，扫描/同步期间无法操作主界面或新建其他任务。
+- **改动文件**：`src/syncpulse/core/diff_engine.py`、`src/syncpulse/ui/dialogs/diff_sync_dialog.py`、`src/syncpulse/ui/widgets/task_card.py`、`src/syncpulse/ui/main_window.py`、`tests/test_ui_smoke.py`、`scripts/capture_ui_screenshots.py`、`docs/screenshots/01_home_tasks.png`。
+- **关键实现**：
+  - `compare_endpoints` 改为 `ThreadPoolExecutor(max_workers=2)` 并行扫描左右双端（保持签名与警告顺序不变）。
+  - `TaskCard` 对镜像任务显示 **「直接镜像同步」**（主按钮）+ **「对比」**（按需预览）。
+  - 点击「直接镜像同步」弹简短确认（方向 + 删除策略），随后启动非模态 `DiffSyncDialog(fast_direct_mirror=True)` 与 `_FastMirrorWorker`：仅按 `size_mtime` 快速比对元数据（跳过 SHA-256 与移动检测），不渲染差异大表，直接执行并在窗口内 `result_banner` 非阻塞展示结果（不自动二次重扫）。
+  - `MainWindow` 改用 `dlg.show()` 非模态独立顶层窗口（`parent=None` + `Qt.WindowType.Window` + `NonModal`），`_open_sync_dialogs` 按 `task_id` 去重并在退出时统一清理，同步运行中保护同任务免被误编辑/删除。
+
 ### 2026-12-30 · #007 — 左右独立双栏勾选 + 目标目录选择/新建 + 框架三态全选框
 - **背景 / 目标**：修复「勾选同步内容」把左右两端混显在同一棵树、以及无法直接浏览/新建目标磁盘中具体存放目录的体验问题；同时增加边框内置三态「全选」复选框。
 - **改动文件**：`src/syncpulse/ui/theme.py`、`src/syncpulse/ui/widgets/endpoint_picker.py`、`src/syncpulse/ui/widgets/selective_tree_dialog.py`、`src/syncpulse/ui/dialogs/task_editor.py`、`src/syncpulse/ui/dialogs/diff_sync_dialog.py`、`tests/test_ui_smoke.py`、`scripts/capture_ui_screenshots.py`、`docs/screenshots/02_task_editor.png`、`docs/screenshots/05_selective_tree.png`。

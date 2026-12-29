@@ -363,3 +363,72 @@ def test_selective_tree_dual_pane_and_select_all(tmp_path: Path) -> None:
         assert dlg_bi.right_pane.tree.topLevelItem(0).text(0) in combined
     finally:
         dlg_bi.close()
+
+
+def test_non_modal_sync_window_and_fast_direct_mirror(
+    isolated_data_dir: Path, tmp_path: Path
+) -> None:
+    app = _get_app()
+    left = tmp_path / "FM_LEFT"
+    right = tmp_path / "FM_RIGHT"
+    left.mkdir()
+    right.mkdir()
+
+    (left / "same.txt").write_text("identical", encoding="utf-8")
+    (right / "same.txt").write_text("identical", encoding="utf-8")
+    os.utime(left / "same.txt", (1_700_000_000, 1_700_000_000))
+    os.utime(right / "same.txt", (1_700_000_000, 1_700_000_000))
+
+    (left / "new_left.txt").write_text("brand new", encoding="utf-8")
+    (left / "updated.txt").write_text("newer content v2", encoding="utf-8")
+    (right / "updated.txt").write_text("old", encoding="utf-8")
+    os.utime(left / "updated.txt", (1_700_010_000, 1_700_010_000))
+    os.utime(right / "updated.txt", (1_700_001_000, 1_700_001_000))
+    (right / "extra_right.txt").write_text("delete me", encoding="utf-8")
+
+    task = SyncTask(
+        name="极速镜像测试",
+        left=EndpointConfig(path=str(left), target_kind="directory"),
+        right=EndpointConfig(path=str(right), target_kind="directory"),
+        default_strategy="mirror_left",
+        delete_policy="backup",
+    )
+    config_store = ConfigStore(isolated_data_dir)
+    task_store = TaskStore(isolated_data_dir)
+    task_store.upsert_task(task)
+
+    win = MainWindow(config_store=config_store, task_store=task_store, start_services=False)
+    try:
+        dlg = win.open_diff_sync_dialog(task.id, confirm_fast_mirror=False)
+        assert dlg is not None
+        assert not dlg.isModal()
+        assert dlg.windowModality() == Qt.WindowModality.NonModal
+        assert task.id in win._open_sync_dialogs
+
+        # MainWindow stays completely unblocked while fast mirror runs
+        win.switch_page(2)
+        win.switch_page(0)
+        editor = TaskEditorDialog(task=None, discovery=win.discovery, parent=win)
+        editor.close()
+
+        assert dlg._fast_worker is not None
+        assert dlg._fast_worker.wait(5000)
+        for _ in range(10):
+            app.processEvents()
+
+        assert not dlg.is_busy()
+        assert not dlg.result_banner.isHidden()
+        assert (right / "new_left.txt").read_text(encoding="utf-8") == "brand new"
+        assert (right / "updated.txt").read_text(encoding="utf-8") == "newer content v2"
+        assert not (right / "extra_right.txt").exists()
+        assert (right / ".syncpulse_backup").is_dir()
+
+        history = task_store.list_history(task_id=task.id)
+        assert len(history) == 1
+        assert history[0].success
+
+        dlg.close()
+        app.processEvents()
+        assert task.id not in win._open_sync_dialogs
+    finally:
+        win.close()

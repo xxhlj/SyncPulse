@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from syncpulse.core.endpoints import SyncEndpoint
@@ -296,20 +297,25 @@ def compare_endpoints(
     baseline_paths: set[str] | None = None,
     detect_moves: bool = True,
 ) -> tuple[list[DiffItem], list[str]]:
-    """Scan both endpoints, compare entries, and apply the initial strategy."""
+    """Scan both endpoints concurrently, compare entries, and apply the initial strategy."""
     compute_hash = compare_mode == "hash"
-    left_scan = left_ep.scan(
-        ignore_patterns=ignore_patterns,
-        compute_hash=compute_hash,
-        cancel_event=cancel_event,
-        selected_paths=selected_paths,
-    )
-    right_scan = right_ep.scan(
-        ignore_patterns=ignore_patterns,
-        compute_hash=compute_hash,
-        cancel_event=cancel_event,
-        selected_paths=selected_paths,
-    )
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_left = pool.submit(
+            left_ep.scan,
+            ignore_patterns=ignore_patterns,
+            compute_hash=compute_hash,
+            cancel_event=cancel_event,
+            selected_paths=selected_paths,
+        )
+        fut_right = pool.submit(
+            right_ep.scan,
+            ignore_patterns=ignore_patterns,
+            compute_hash=compute_hash,
+            cancel_event=cancel_event,
+            selected_paths=selected_paths,
+        )
+        left_scan = fut_left.result()
+        right_scan = fut_right.result()
 
     warnings = [f"[左侧] {w}" for w in left_scan.warnings] + [
         f"[右侧] {w}" for w in right_scan.warnings

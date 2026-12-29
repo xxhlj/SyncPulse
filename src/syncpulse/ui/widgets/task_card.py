@@ -20,6 +20,7 @@ class TaskCard(QFrame):
     """Displays task summary, sync endpoints, status badges, and action buttons."""
 
     sync_clicked = Signal(str)
+    preview_clicked = Signal(str)
     history_clicked = Signal(str)
     edit_clicked = Signal(str)
     delete_clicked = Signal(str)
@@ -103,7 +104,12 @@ class TaskCard(QFrame):
         info_label.setToolTip(summary)
         bottom.addWidget(info_label, 1)
 
-        btn_sync = QPushButton("对比与同步")
+        is_mirror = self.task.default_strategy in ("mirror_left", "mirror_right")
+        if is_mirror:
+            btn_sync = QPushButton("直接镜像同步")
+            btn_sync.setToolTip("跳过慢速哈希与预览，按大小与修改时间快速镜像同步")
+        else:
+            btn_sync = QPushButton("对比与同步")
         btn_sync.setObjectName("PrimaryButton")
         btn_sync.clicked.connect(lambda: self.sync_clicked.emit(self.task.id))
 
@@ -121,6 +127,11 @@ class TaskCard(QFrame):
         btn_del.clicked.connect(lambda: self.delete_clicked.emit(self.task.id))
 
         bottom.addWidget(btn_sync)
+        if is_mirror:
+            btn_preview = QPushButton("对比")
+            btn_preview.setToolTip("先完整扫描并对比文件差异，再手动确认执行")
+            btn_preview.clicked.connect(lambda: self.preview_clicked.emit(self.task.id))
+            bottom.addWidget(btn_preview)
         bottom.addWidget(btn_history)
         bottom.addWidget(btn_sched)
         bottom.addWidget(btn_edit)

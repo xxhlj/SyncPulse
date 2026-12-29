@@ -121,10 +121,59 @@ class _ExecuteWorker(QThread):
             right_ep.close()
 
 
+class _FastMirrorWorker(QThread):
+    """Run metadata-only fast comparison and immediate mirror execution in one pass."""
+
+    fast_plan_ready = Signal(list, list)
+    progress = Signal(object)
+    finished_exec = Signal(object)
+    failed_exec = Signal(str)
+
+    def __init__(self, task: SyncTask, cancel_event: threading.Event) -> None:
+        super().__init__()
+        self._task = task
+        self._cancel_event = cancel_event
+
+    def run(self) -> None:
+        left_ep = create_endpoint(self._task.left)
+        right_ep = create_endpoint(self._task.right)
+        try:
+            self.progress.emit(SyncProgress(phase="快速比对元数据（大小与时间）"))
+            items, warnings = compare_endpoints(
+                left_ep=left_ep,
+                right_ep=right_ep,
+                ignore_patterns=self._task.ignore_patterns,
+                compare_mode="size_mtime",
+                strategy=self._task.default_strategy,
+                cancel_event=self._cancel_event,
+                selected_paths=self._task.selected_paths or None,
+                detect_moves=False,
+            )
+            self.fast_plan_ready.emit(items, warnings)
+            if self._cancel_event.is_set():
+                self.finished_exec.emit(SyncResult(cancelled=True))
+                return
+            result = execute_diff_items(
+                task=self._task,
+                left_ep=left_ep,
+                right_ep=right_ep,
+                items=items,
+                progress_cb=lambda prog: self.progress.emit(prog),
+                cancel_event=self._cancel_event,
+            )
+            self.finished_exec.emit(result)
+        except Exception as exc:
+            self.failed_exec.emit(str(exc))
+        finally:
+            left_ep.close()
+            right_ep.close()
+
+
 class DiffSyncDialog(QDialog):
     """Compare both sides, let user pick which side wins globally or per item/folder, and sync."""
 
     sync_completed = Signal(object)
+    window_closed = Signal()
 
     def __init__(
         self,
@@ -132,24 +181,30 @@ class DiffSyncDialog(QDialog):
         task_store: TaskStore,
         auto_scan: bool = True,
         prompt_on_moves: bool = True,
+        fast_direct_mirror: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self.task = task
         self.task_store = task_store
         self._prompt_on_moves = prompt_on_moves
+        self._fast_direct_mirror = fast_direct_mirror
         self._items: list[DiffItem] = []
         self._visible_items: list[DiffItem] = []
         self._warnings: list[str] = []
         self._cancel_event = threading.Event()
         self._scan_worker: _ScanWorker | None = None
         self._exec_worker: _ExecuteWorker | None = None
+        self._fast_worker: _FastMirrorWorker | None = None
 
-        self.setWindowTitle(f"差异对比与同步 — {task.name}")
+        prefix = "直接镜像同步" if fast_direct_mirror else "差异对比与同步"
+        self.setWindowTitle(f"{prefix} — {task.name}")
         self.resize(1120, 740)
         self._build_ui()
 
-        if auto_scan:
+        if fast_direct_mirror:
+            self.start_fast_mirror()
+        elif auto_scan:
             self.start_scan()
 
     def _build_ui(self) -> None:
@@ -295,6 +350,17 @@ class DiffSyncDialog(QDialog):
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.table, 1)
 
+        # Non-blocking completion/error banner (used by fast direct mirror mode)
+        self.result_banner = QFrame()
+        self.result_banner.setObjectName("SubCard")
+        rb_layout = QHBoxLayout(self.result_banner)
+        rb_layout.setContentsMargins(12, 8, 12, 8)
+        self.result_banner_label = QLabel("")
+        self.result_banner_label.setWordWrap(True)
+        rb_layout.addWidget(self.result_banner_label, 1)
+        self.result_banner.setVisible(False)
+        layout.addWidget(self.result_banner)
+
         # Progress bar & status
         prog_row = QHBoxLayout()
         self.progress_bar = QProgressBar()
@@ -385,10 +451,100 @@ class DiffSyncDialog(QDialog):
             self.progress_label.setText(text)
         self._update_plan_summary()
 
-    def start_scan(self) -> None:
-        if self._scan_worker is not None and self._scan_worker.isRunning():
+    def is_busy(self) -> bool:
+        return (
+            (self._scan_worker is not None and self._scan_worker.isRunning())
+            or (self._exec_worker is not None and self._exec_worker.isRunning())
+            or (self._fast_worker is not None and self._fast_worker.isRunning())
+        )
+
+    def _show_result_banner(self, text: str, level: str = "info") -> None:
+        if level == "success":
+            bg, border, fg = "#F0FDF4", "#86EFAC", "#166534"
+        elif level == "warning":
+            bg, border, fg = "#FFFBEB", "#FCD34D", "#92400E"
+        elif level == "error":
+            bg, border, fg = "#FEF2F2", "#FCA5A5", "#991B1B"
+        else:
+            bg, border, fg = "#F8FAFC", "#CBD5E1", "#334155"
+        self.result_banner.setStyleSheet(
+            f"QFrame#SubCard {{ background-color: {bg}; border: 1px solid {border}; border-radius: 8px; }}"
+        )
+        self.result_banner_label.setStyleSheet(f"color: {fg}; font-weight: 500;")
+        self.result_banner_label.setText(text)
+        self.result_banner.setVisible(True)
+
+    def start_fast_mirror(self) -> None:
+        if self.is_busy():
             return
         self._cancel_event.clear()
+        self.result_banner.setVisible(False)
+        self.progress_bar.setRange(0, 0)
+        self._set_busy(True, "快速比对元数据中（仅检查大小与修改时间，跳过哈希）…")
+
+        worker = _FastMirrorWorker(self.task, self._cancel_event)
+        worker.fast_plan_ready.connect(self._on_fast_plan_ready)
+        worker.progress.connect(self._on_exec_progress)
+        worker.finished_exec.connect(self._on_fast_mirror_finished)
+        worker.failed_exec.connect(self._on_fast_mirror_failed)
+        self._fast_worker = worker
+        worker.start()
+
+    def _on_fast_plan_ready(self, items: list[DiffItem], warnings: list[str]) -> None:
+        self._items = items
+        self._warnings = warnings
+        if warnings:
+            shown = warnings[:3]
+            extra = f"（另有 {len(warnings) - 3} 条）" if len(warnings) > 3 else ""
+            self.warning_label.setText(f"扫描警告：{'; '.join(shown)}{extra}")
+            self.warning_frame.setVisible(True)
+        else:
+            self.warning_frame.setVisible(False)
+        self._update_plan_summary()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_label.setText("快速比对完成，正在执行镜像同步…")
+
+    def _on_fast_mirror_finished(self, result: SyncResult) -> None:
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100 if result.success else self.progress_bar.value())
+        self.progress_label.setText(result.summary_text())
+        self.task_store.record_sync_result(self.task, result, trigger="manual")
+        latest = self.task_store.get_task(self.task.id)
+        if latest is not None:
+            self.task = latest
+        self._set_busy(False)
+        self.sync_completed.emit(result)
+
+        lines = [result.summary_text()]
+        if result.notes:
+            lines.append("备注：" + "；".join(result.notes[:3]))
+        if result.errors:
+            lines.append("错误：" + "；".join(result.errors[:3]))
+            level = "warning"
+        elif result.cancelled:
+            level = "info"
+        else:
+            level = "success"
+        lines.append("如需查看逐文件差异清单，可点击右上角「重新扫描」。")
+        self._show_result_banner("\n".join(lines), level=level)
+
+    def _on_fast_mirror_failed(self, error: str) -> None:
+        self.progress_bar.setRange(0, 100)
+        self.progress_label.setText("直接镜像同步失败")
+        self.task_store.record_sync_failure(self.task, error, trigger="manual")
+        latest = self.task_store.get_task(self.task.id)
+        if latest is not None:
+            self.task = latest
+        self._set_busy(False)
+        self.sync_completed.emit(None)
+        self._show_result_banner(f"直接镜像同步异常：{error}", level="error")
+
+    def start_scan(self) -> None:
+        if self.is_busy():
+            return
+        self._cancel_event.clear()
+        self.result_banner.setVisible(False)
         self.progress_bar.setRange(0, 0)
         self._set_busy(True, "正在扫描并对比双端数据…")
 
@@ -658,9 +814,7 @@ class DiffSyncDialog(QDialog):
             ]
         )
         self.plan_label.setText("计划：" + " | ".join(plan_parts))
-        busy = (self._scan_worker is not None and self._scan_worker.isRunning()) or (
-            self._exec_worker is not None and self._exec_worker.isRunning()
-        )
+        busy = self.is_busy()
         self.btn_execute.setEnabled(not busy and total_ops > 0)
 
     def _on_execute_clicked(self) -> None:
@@ -749,13 +903,14 @@ class DiffSyncDialog(QDialog):
         self.progress_label.setText("正在取消…")
 
     def closeEvent(self, event) -> None:
-        busy = (self._scan_worker is not None and self._scan_worker.isRunning()) or (
-            self._exec_worker is not None and self._exec_worker.isRunning()
-        )
+        busy = self.is_busy()
         if busy:
             self._cancel_event.set()
             if self._scan_worker is not None:
                 self._scan_worker.wait(1500)
             if self._exec_worker is not None:
                 self._exec_worker.wait(1500)
+            if self._fast_worker is not None:
+                self._fast_worker.wait(1500)
+        self.window_closed.emit()
         super().closeEvent(event)

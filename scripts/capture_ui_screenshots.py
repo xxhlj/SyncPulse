@@ -137,8 +137,23 @@ def main() -> int:
             schedule_enabled=False,
             last_sync_status="",
         )
+        task_mirror = SyncTask(
+            name="E盘个人学习 → U盘镜像对齐",
+            left=EndpointConfig(endpoint_type="local", target_kind="drive", path="E:\\"),
+            right=EndpointConfig(
+                endpoint_type="local",
+                target_kind="directory",
+                path=r"U:\备份\Thinkbook\E盘-个人资料",
+            ),
+            default_strategy="mirror_left",
+            selected_paths=["学习资料", "笔记"],
+            schedule_enabled=False,
+            last_sync_status="success",
+            last_sync_summary="成功 · 左→右 45 / 右→左 0 / 删除左 0 / 删除右 2",
+        )
         task_store.upsert_task(task_local)
         task_store.upsert_task(task_lan)
+        task_store.upsert_task(task_mirror)
 
         sample_record = SyncHistoryEntry(
             task_id=task_local.id,

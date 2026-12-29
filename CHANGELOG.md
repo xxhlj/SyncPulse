@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - 2026-12-29
 
 ### Added
+- Fast direct mirror mode, parallel dual-endpoint scanning, and non-modal sync windows:
+  - `compare_endpoints` now scans Left and Right endpoints concurrently using `ThreadPoolExecutor(max_workers=2)`.
+  - Mirror task cards (`mirror_left` / `mirror_right`) expose a primary `直接镜像同步` button (brief confirmation -> metadata-only `size_mtime` comparison, no SHA-256 reads, no move detection, no large table build, non-blocking completion banner, no post-sync rescan) plus a secondary `对比` button for optional full diff preview.
+  - `DiffSyncDialog` now opens modelessly as an independent window so `MainWindow` stays responsive for browsing logs or creating new tasks while sync jobs run.
 - Independent dual-pane selective sync & destination directory picker (`SelectiveTreeDialog`):
   - Completely separates Left and Right trees (removed merged single-tree `"所在端"` view).
   - Adapts pane roles to sync strategy: Left→Right checks source on the left and selects/creates destination directory on the right (with `上级目录` and `新建文件夹…` via `SyncEndpoint.ensure_dir`); Right→Left swaps roles; `bidirectional_merge` displays two independent checkable trees with cross-mirroring.

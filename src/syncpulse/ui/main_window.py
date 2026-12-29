@@ -90,6 +90,7 @@ class MainWindow(QMainWindow):
 
         self._filtered_history: list[SyncHistoryEntry] = []
         self._nav_buttons: list[QPushButton] = []
+        self._open_sync_dialogs: dict[str, DiffSyncDialog] = {}
         self._build_ui()
         self.refresh_tasks()
         self.refresh_history()
@@ -455,6 +456,7 @@ class MainWindow(QMainWindow):
             for task in tasks:
                 card = TaskCard(task)
                 card.sync_clicked.connect(self.open_diff_sync_dialog)
+                card.preview_clicked.connect(self.open_diff_preview_dialog)
                 card.history_clicked.connect(self.open_task_history)
                 card.edit_clicked.connect(self.open_edit_task_dialog)
                 card.delete_clicked.connect(self.delete_task)
@@ -611,7 +613,21 @@ class MainWindow(QMainWindow):
             self.task_store.upsert_task(dlg.saved_task)
             self.refresh_tasks()
 
+    def _guard_running_task(self, task_id: str) -> bool:
+        existing = self._open_sync_dialogs.get(task_id)
+        if existing is not None and existing.is_busy():
+            QMessageBox.information(
+                self, "任务运行中", "该任务正在扫描或同步中，请等待完成或取消后再操作。"
+            )
+            existing.showNormal()
+            existing.raise_()
+            existing.activateWindow()
+            return True
+        return False
+
     def open_edit_task_dialog(self, task_id: str) -> None:
+        if self._guard_running_task(task_id):
+            return
         task = self.task_store.get_task(task_id)
         if task is None:
             return
@@ -626,6 +642,8 @@ class MainWindow(QMainWindow):
             self.refresh_tasks()
 
     def delete_task(self, task_id: str) -> None:
+        if self._guard_running_task(task_id):
+            return
         task = self.task_store.get_task(task_id)
         if task is None:
             return
@@ -647,13 +665,72 @@ class MainWindow(QMainWindow):
         self.task_store.upsert_task(task)
         self.refresh_tasks()
 
-    def open_diff_sync_dialog(self, task_id: str) -> None:
+    def open_diff_sync_dialog(
+        self, task_id: str, confirm_fast_mirror: bool = True
+    ) -> DiffSyncDialog | None:
         task = self.task_store.get_task(task_id)
         if task is None:
-            return
-        dlg = DiffSyncDialog(task=task, task_store=self.task_store, auto_scan=True, parent=self)
+            return None
+        existing = self._open_sync_dialogs.get(task.id)
+        if existing is not None:
+            existing.showNormal()
+            existing.raise_()
+            existing.activateWindow()
+            return existing
+
+        if task.default_strategy in ("mirror_left", "mirror_right"):
+            if confirm_fast_mirror:
+                dir_text = (
+                    "左 → 右（以左侧为准）"
+                    if task.default_strategy == "mirror_left"
+                    else "右 → 左（以右侧为准）"
+                )
+                policy_text = DELETE_POLICY_LABELS.get(task.delete_policy, task.delete_policy)
+                reply = QMessageBox.question(
+                    self,
+                    "确认直接镜像同步",
+                    f"即将直接执行镜像同步「{task.name}」（{dir_text}，"
+                    "仅按大小与时间快速比对，跳过哈希与预览）。\n"
+                    f"目标端多余文件处理方式：{policy_text}。\n\n确认立即开始吗？",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                )
+                if reply != QMessageBox.StandardButton.Yes:
+                    return None
+            return self._launch_sync_window(task, fast_direct_mirror=True)
+
+        return self._launch_sync_window(task, fast_direct_mirror=False)
+
+    def open_diff_preview_dialog(self, task_id: str) -> DiffSyncDialog | None:
+        task = self.task_store.get_task(task_id)
+        if task is None:
+            return None
+        existing = self._open_sync_dialogs.get(task.id)
+        if existing is not None:
+            existing.showNormal()
+            existing.raise_()
+            existing.activateWindow()
+            return existing
+        return self._launch_sync_window(task, fast_direct_mirror=False)
+
+    def _launch_sync_window(self, task: SyncTask, fast_direct_mirror: bool) -> DiffSyncDialog:
+        dlg = DiffSyncDialog(
+            task=task,
+            task_store=self.task_store,
+            auto_scan=not fast_direct_mirror,
+            fast_direct_mirror=fast_direct_mirror,
+            parent=None,
+        )
+        dlg.setWindowFlag(Qt.WindowType.Window, True)
+        dlg.setWindowModality(Qt.WindowModality.NonModal)
+        dlg.setModal(False)
         dlg.sync_completed.connect(lambda _res: (self.refresh_tasks(), self.refresh_history()))
-        dlg.exec()
+        dlg.window_closed.connect(lambda tid=task.id: self._on_sync_dialog_closed(tid))
+        self._open_sync_dialogs[task.id] = dlg
+        dlg.show()
+        return dlg
+
+    def _on_sync_dialog_closed(self, task_id: str) -> None:
+        self._open_sync_dialogs.pop(task_id, None)
         self.refresh_tasks()
         self.refresh_history()
 
@@ -796,6 +873,8 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "已保存", "设置已保存并生效。")
 
     def closeEvent(self, event) -> None:
+        for dlg in list(self._open_sync_dialogs.values()):
+            dlg.close()
         self._peer_timer.stop()
         self.scheduler.stop()
         self.discovery.stop()
