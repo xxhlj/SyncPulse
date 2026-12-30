@@ -368,9 +368,9 @@ def format_iso_local(iso_str: str | None) -> str:
 STRATEGY_LABELS: dict[str, str] = {
     "backup_left_to_right": "仅备份（左 → 右，不删右侧）",
     "backup_right_to_left": "仅备份（右 → 左，不删左侧）",
-    "mirror_left": "镜像：以左边为准（左 → 右，含删除）",
-    "mirror_right": "镜像：以右边为准（右 → 左，含删除）",
-    "bidirectional_merge": "双向合并（保留较新）",
+    "mirror_left": "镜像：以左边为准（左 → 右，会删右侧多余文件）",
+    "mirror_right": "镜像：以右边为准（右 → 左，会删左侧多余文件）",
+    "bidirectional_merge": "双向合并（保留较新，不删除）",
     "skip_all": "全部跳过",
 }
 
