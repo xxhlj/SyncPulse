@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import shutil
+import stat
 import string
 import sys
 import threading
@@ -219,11 +220,22 @@ def delete_local_entry(
     if policy == "backup":
         return _move_to_backup()
 
-    # Permanent delete
+    # Permanent delete (clear Windows read-only attribute automatically on PermissionError)
+    def _on_rmtree_exc(func, path_str, _exc):
+        try:
+            os.chmod(path_str, stat.S_IWRITE)
+            func(path_str)
+        except OSError:
+            raise
+
     if is_dir and target.is_dir():
-        shutil.rmtree(target)
+        shutil.rmtree(target, onexc=_on_rmtree_exc)
     else:
-        target.unlink()
+        try:
+            target.unlink()
+        except PermissionError:
+            os.chmod(target, stat.S_IWRITE)
+            target.unlink()
     return None
 
 

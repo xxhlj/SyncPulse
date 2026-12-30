@@ -93,6 +93,18 @@ uv run python scripts/capture_ui_screenshots.py
 
 ## 4. 迭代开发日志（时间倒序）
 
+### 2026-12-30 · #010 — 修复镜像目标目录旧数据残留、Windows 只读/大目录删除与同步完成明细展示
+- **背景 / 目标**：用户反馈「左→右镜像同步后右侧仍有以前存留的数据」，且希望同步完成后在界面直接看到哪些项被同步和删除。
+- **根因定位（RCA）**：
+  1. 源盘（`drive`）勾选若干项镜像到专用目标目录（`directory`）时，`compare_endpoints` 把 `selected_paths` 也传给了目标端扫描，导致目标目录中不在勾选列表里的旧文件/文件夹根本未被扫描和清理。
+  2. `delete_local_entry` 永久删除未清除 Windows `READONLY` 属性，遇只读文件会报错残留；`executor.py` 对包含上万文件的整棵待删目录逐文件调用回收站极慢易中断。
+  3. 直接镜像完成后主表保持空白，常规同步完成后又立刻 `start_scan()` 冲掉结果，导致用户看不到同步和删除了哪些文件。
+- **改动文件**：`src/syncpulse/core/diff_engine.py`、`src/syncpulse/core/endpoints.py`、`src/syncpulse/core/executor.py`、`src/syncpulse/ui/dialogs/diff_sync_dialog.py`、`src/syncpulse/ui/main_window.py`、`tests/test_executor.py`、`tests/test_ui_smoke.py`。
+- **关键实现**：
+  - 新增 `should_scan_destination_full()` + `compare_endpoints(..., scan_destination_full=...)`（源=`drive`+`selected_paths` 且目标=`directory` 的镜像任务全扫目标目录清理旧残留；整盘目标仍保持 `False` 防误删）。
+  - `delete_local_entry` 自动清除 Windows 只读属性；`executor.py` 新增 `_partition_collapsible_deletes()` 将全树待删目录折叠为整目录一次删除（有保留子项绝不折叠，整删失败自动回退逐项删除）。
+  - `DiffSyncDialog` 同步完成后自动切换至「本次同步执行明细」视图，支持按 `全部 / 已同步 / 已删除 / 已原地移动 / 失败` 筛选与搜索，取消自动重扫冲掉结果。
+
 ### 2026-12-30 · #009 — 持久化滚动运行日志 + 全局异常捕获 + 内置「运行日志」查看页
 - **背景 / 目标**：用户需要查看程序运行日志与异常堆栈，便于定位问题并针对性处理。
 - **改动文件**：`src/syncpulse/storage/runtime_log.py`（新增）、`src/syncpulse/__main__.py`、`src/syncpulse/ui/app.py`、`src/syncpulse/core/diff_engine.py`、`src/syncpulse/core/executor.py`、`src/syncpulse/lan/server.py`、`src/syncpulse/lan/discovery.py`、`src/syncpulse/ui/dialogs/diff_sync_dialog.py`、`src/syncpulse/ui/main_window.py`、`tests/test_models_and_storage.py`、`tests/test_ui_smoke.py`、`scripts/capture_ui_screenshots.py`、`docs/screenshots/09_runtime_log.png`。

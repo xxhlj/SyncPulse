@@ -429,6 +429,19 @@ def test_non_modal_sync_window_and_fast_direct_mirror(
 
         assert not dlg.is_busy()
         assert not dlg.result_banner.isHidden()
+        assert dlg._view_mode == "result"
+        assert not dlg.result_filter_bar.isHidden()
+        assert dlg.table.rowCount() >= 3
+
+        # Filter post-sync detail table by deleted vs copied
+        dlg.result_filter_combo.setCurrentIndex(dlg.result_filter_combo.findData("deleted"))
+        deleted_paths = [dlg.table.item(r, 0).text() for r in range(dlg.table.rowCount())]
+        assert any("extra_right.txt" in p for p in deleted_paths)
+        dlg.result_filter_combo.setCurrentIndex(dlg.result_filter_combo.findData("copied"))
+        copied_paths = [dlg.table.item(r, 0).text() for r in range(dlg.table.rowCount())]
+        assert any("new_left.txt" in p for p in copied_paths)
+        assert any("updated.txt" in p for p in copied_paths)
+
         assert (right / "new_left.txt").read_text(encoding="utf-8") == "brand new"
         assert (right / "updated.txt").read_text(encoding="utf-8") == "newer content v2"
         assert not (right / "extra_right.txt").exists()

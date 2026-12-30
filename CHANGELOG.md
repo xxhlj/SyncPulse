@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.1.0] - 2026-12-29
 
 ### Added
+- Thorough mirror cleanup for drive-selected-to-directory tasks, fast subtree deletion, Windows read-only delete handling, and post-sync execution detail view:
+  - Added `should_scan_destination_full()` and `compare_endpoints(..., scan_destination_full=...)` so mirroring selected folders from a drive into a dedicated target directory cleans old leftover items outside `selected_paths` while keeping whole-drive destinations protected.
+  - Added automatic Windows `READONLY` clearing in `delete_local_entry` and safe whole-subtree directory delete collapsing in `executor.py` (with per-item fallback on error).
+  - Upgraded `DiffSyncDialog` to display a filterable post-sync execution detail table (`全部 / 已同步 / 已删除 / 已原地移动 / 失败`) immediately after both fast mirror and regular sync runs, and fixed sync window flags (`Minimize` / `Maximize` buttons, non-topmost).
 - Persistent rotating application runtime log (`storage/runtime_log.py`) & in-app `运行日志` page:
   - Writes UTF-8 rotating logs to `<DATA_DIR>/logs/syncpulse.log` (5 MB × 5 backups) with automatic PIN/token redaction (`_PinRedactingFilter`) and global `sys.excepthook` / `threading.excepthook` crash capture.
   - Instruments startup, parallel scan/diff, executor retries/errors, LAN HTTP/UDP services, and dialog errors/cancellations.

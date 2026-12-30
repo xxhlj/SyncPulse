@@ -38,7 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from syncpulse import APP_NAME, __version__
-from syncpulse.core.diff_engine import compare_endpoints
+from syncpulse.core.diff_engine import compare_endpoints, should_scan_destination_full
 from syncpulse.core.endpoints import create_endpoint
 from syncpulse.core.executor import execute_diff_items
 from syncpulse.core.models import AppSettings, SyncHistoryEntry, SyncTask, generate_pin
@@ -897,12 +897,17 @@ class MainWindow(QMainWindow):
                     else "右 → 左（以右侧为准）"
                 )
                 policy_text = DELETE_POLICY_LABELS.get(task.delete_policy, task.delete_policy)
+                extra_warn = ""
+                if should_scan_destination_full(
+                    task.left, task.right, task.default_strategy, task.selected_paths or None
+                ):
+                    extra_warn = "\n注意：目标目录中不在已勾选列表里的旧存留文件/文件夹也将一并清理。"
                 reply = QMessageBox.question(
                     self,
                     "确认直接镜像同步",
                     f"即将直接执行镜像同步「{task.name}」（{dir_text}，"
                     "仅按大小与时间快速比对，跳过哈希与预览）。\n"
-                    f"目标端多余文件处理方式：{policy_text}。\n\n确认立即开始吗？",
+                    f"目标端多余文件处理方式：{policy_text}。{extra_warn}\n\n确认立即开始吗？",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 )
                 if reply != QMessageBox.StandardButton.Yes:
@@ -973,6 +978,9 @@ class MainWindow(QMainWindow):
                     strategy=task.default_strategy,
                     selected_paths=task.selected_paths or None,
                     baseline_paths=baseline,
+                    scan_destination_full=should_scan_destination_full(
+                        task.left, task.right, task.default_strategy, task.selected_paths or None
+                    ),
                 )
                 result = execute_diff_items(task=task, left_ep=left_ep, right_ep=right_ep, items=items)
                 self.task_store.record_sync_result(task, result, trigger="scheduled")

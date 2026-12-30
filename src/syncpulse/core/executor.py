@@ -34,6 +34,82 @@ def _depth_key(item: DiffItem) -> tuple[int, str]:
     return (item.rel_path.count("/"), item.rel_path)
 
 
+def _partition_collapsible_deletes(
+    all_items: list[DiffItem],
+    delete_files: list[DiffItem],
+    delete_dirs: list[DiffItem],
+    delete_action: DiffAction,
+) -> tuple[list[tuple[DiffItem, list[DiffItem], list[DiffItem]]], list[DiffItem], list[DiffItem]]:
+    """Group wholly-deleted directory subtrees so they can be deleted in one shot.
+
+    A directory ``D`` is collapsible only if NO item inside ``D/`` in ``all_items``
+    has an action other than ``delete_action`` (e.g. a user-overridden ``skip``).
+    Returns ``(whole_dir_groups, remaining_files, remaining_dirs)`` where each group is
+    ``(dir_item, descendant_files, descendant_dirs)`` for safe fallback on error.
+    """
+    if not delete_dirs:
+        return [], list(delete_files), []
+
+    protected_prefixes: list[str] = []
+    for item in all_items:
+        if item.action != delete_action:
+            norm = item.rel_path.replace("\\", "/").strip("/").lower()
+            if norm:
+                protected_prefixes.append(norm)
+
+    def _has_protected_descendant(dir_norm: str) -> bool:
+        prefix = f"{dir_norm}/"
+        return any(p == dir_norm or p.startswith(prefix) for p in protected_prefixes)
+
+    # Sort top-down so outer wholly-deleted dirs absorb nested subdirs
+    dirs_top_down = sorted(delete_dirs, key=_depth_key)
+    selected_roots: list[tuple[str, DiffItem]] = []
+    for d_item in dirs_top_down:
+        d_norm = d_item.rel_path.replace("\\", "/").strip("/").lower()
+        if not d_norm or _has_protected_descendant(d_norm):
+            continue
+        if any(d_norm.startswith(f"{anc}/") for anc, _ in selected_roots):
+            continue
+        selected_roots.append((d_norm, d_item))
+
+    if not selected_roots:
+        return [], list(delete_files), list(delete_dirs)
+
+    desc_files_by_root: dict[str, list[DiffItem]] = {k: [] for k, _ in selected_roots}
+    desc_dirs_by_root: dict[str, list[DiffItem]] = {k: [] for k, _ in selected_roots}
+    remaining_files: list[DiffItem] = []
+    remaining_dirs: list[DiffItem] = []
+
+    for f_item in delete_files:
+        f_norm = f_item.rel_path.replace("\\", "/").strip("/").lower()
+        owner = next((anc for anc, _ in selected_roots if f_norm.startswith(f"{anc}/")), None)
+        if owner is not None:
+            desc_files_by_root[owner].append(f_item)
+        else:
+            remaining_files.append(f_item)
+
+    root_keys = {k for k, _ in selected_roots}
+    for d_item in delete_dirs:
+        d_norm = d_item.rel_path.replace("\\", "/").strip("/").lower()
+        if d_norm in root_keys:
+            continue
+        owner = next((anc for anc, _ in selected_roots if d_norm.startswith(f"{anc}/")), None)
+        if owner is not None:
+            desc_dirs_by_root[owner].append(d_item)
+        else:
+            remaining_dirs.append(d_item)
+
+    groups = [
+        (
+            d_item,
+            desc_files_by_root[d_norm],
+            sorted(desc_dirs_by_root[d_norm], key=_depth_key, reverse=True),
+        )
+        for d_norm, d_item in selected_roots
+    ]
+    return groups, remaining_files, remaining_dirs
+
+
 def execute_diff_items(
     task: SyncTask,
     left_ep: SyncEndpoint,
@@ -389,8 +465,34 @@ def execute_diff_items(
                     if cancelled_hit:
                         raise _SyncCancelled()
 
-        # Phase 3: delete files first, then directories bottom-up
-        for item in delete_files_r:
+        # Phase 3: delete wholly-deleted subtrees first (fast), then remaining files & dirs bottom-up
+        whole_r, rem_files_r, rem_dirs_r = _partition_collapsible_deletes(
+            items, delete_files_r, delete_dirs_r, "delete_right"
+        )
+        for dir_item, sub_files, sub_dirs in whole_r:
+            _check_cancel()
+            sub_count = len(sub_files) + len(sub_dirs)
+            _emit("整目录删除右侧", dir_item.display_name)
+            try:
+                note = right_ep.delete_entry(dir_item.rel_path, True, task.delete_policy)
+                done_ops += 1 + sub_count
+                result.deleted_right += 1 + sub_count
+                if note:
+                    result.notes.append(f"{dir_item.display_name}: {note}")
+                detail = note or (
+                    f"已整目录删除右侧（含 {sub_count} 个子项）" if sub_count else "已删除右侧目录"
+                )
+                _record_op(dir_item, "delete_right", 0, True, detail)
+            except Exception as exc:
+                logger.warning(
+                    "整目录删除右侧失败，回退逐项删除 %s: %s", dir_item.display_name, exc
+                )
+                rem_files_r.extend(sub_files)
+                rem_dirs_r.extend(sub_dirs)
+                rem_dirs_r.append(dir_item)
+
+        rem_dirs_r.sort(key=_depth_key, reverse=True)
+        for item in rem_files_r:
             _check_cancel()
             done_ops += 1
             _emit("删除右侧文件", item.display_name)
@@ -406,7 +508,7 @@ def execute_diff_items(
                 logger.error("删除右侧文件失败 %s: %s", item.display_name, exc)
                 _record_op(item, "delete_right", sz, False, str(exc))
 
-        for item in delete_dirs_r:
+        for item in rem_dirs_r:
             _check_cancel()
             done_ops += 1
             _emit("删除右侧目录", item.display_name)
@@ -421,7 +523,33 @@ def execute_diff_items(
                 logger.error("删除右侧目录失败 %s: %s", item.display_name, exc)
                 _record_op(item, "delete_right", 0, False, str(exc))
 
-        for item in delete_files_l:
+        whole_l, rem_files_l, rem_dirs_l = _partition_collapsible_deletes(
+            items, delete_files_l, delete_dirs_l, "delete_left"
+        )
+        for dir_item, sub_files, sub_dirs in whole_l:
+            _check_cancel()
+            sub_count = len(sub_files) + len(sub_dirs)
+            _emit("整目录删除左侧", dir_item.display_name)
+            try:
+                note = left_ep.delete_entry(dir_item.rel_path, True, task.delete_policy)
+                done_ops += 1 + sub_count
+                result.deleted_left += 1 + sub_count
+                if note:
+                    result.notes.append(f"{dir_item.display_name}: {note}")
+                detail = note or (
+                    f"已整目录删除左侧（含 {sub_count} 个子项）" if sub_count else "已删除左侧目录"
+                )
+                _record_op(dir_item, "delete_left", 0, True, detail)
+            except Exception as exc:
+                logger.warning(
+                    "整目录删除左侧失败，回退逐项删除 %s: %s", dir_item.display_name, exc
+                )
+                rem_files_l.extend(sub_files)
+                rem_dirs_l.extend(sub_dirs)
+                rem_dirs_l.append(dir_item)
+
+        rem_dirs_l.sort(key=_depth_key, reverse=True)
+        for item in rem_files_l:
             _check_cancel()
             done_ops += 1
             _emit("删除左侧文件", item.display_name)
@@ -437,7 +565,7 @@ def execute_diff_items(
                 logger.error("删除左侧文件失败 %s: %s", item.display_name, exc)
                 _record_op(item, "delete_left", sz, False, str(exc))
 
-        for item in delete_dirs_l:
+        for item in rem_dirs_l:
             _check_cancel()
             done_ops += 1
             _emit("删除左侧目录", item.display_name)

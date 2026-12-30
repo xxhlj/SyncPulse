@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from unittest.mock import patch
 
-from syncpulse.core.diff_engine import compare_endpoints
+from syncpulse.core.diff_engine import compare_endpoints, should_scan_destination_full
 from syncpulse.core.endpoints import LocalEndpoint, delete_local_entry, move_local_entry
 from syncpulse.core.executor import execute_diff_items
 from syncpulse.core.models import EndpointConfig, SyncTask
@@ -293,3 +293,90 @@ def test_backup_only_execution_preserves_destination_extras(sample_pair: tuple[P
     assert res_rl.deleted_left == 0
     assert res_rl.deleted_right == 0
     assert (left / "仅右侧文件.txt").read_text(encoding="utf-8") == "right only data"
+
+
+def test_mirror_drive_selected_into_directory_cleans_leftovers_and_readonly(
+    tmp_path: Path,
+) -> None:
+    import os
+    import stat
+
+    from syncpulse.core.diff_engine import override_item_action
+
+    left = tmp_path / "DriveE"
+    right = tmp_path / "TargetFolder"
+    (left / "保留目录").mkdir(parents=True)
+    (left / "不选目录").mkdir(parents=True)
+    (left / "保留目录" / "new.txt").write_text("fresh data", encoding="utf-8")
+    (left / "不选目录" / "skip.txt").write_text("should not sync", encoding="utf-8")
+
+    # Right dedicated target folder contains old leftover dirs/files (including read-only)
+    (right / "保留目录").mkdir(parents=True)
+    (right / "保留目录" / "old_inside.txt").write_text("remove me", encoding="utf-8")
+    (right / "以前存留目录" / "深层子目录").mkdir(parents=True)
+    ro_file = right / "以前存留目录" / "深层子目录" / "readonly.txt"
+    ro_file.write_text("locked readonly", encoding="utf-8")
+    os.chmod(ro_file, stat.S_IREAD)
+    (right / "旧散落文件.txt").write_text("old root file", encoding="utf-8")
+
+    left_cfg = EndpointConfig(target_kind="drive", path=str(left))
+    right_cfg = EndpointConfig(target_kind="directory", path=str(right))
+    drive_right_cfg = EndpointConfig(target_kind="drive", path=str(right))
+
+    # Drive -> Directory mirror cleans leftovers; Drive -> Drive keeps unchecked root items safe
+    assert should_scan_destination_full(left_cfg, right_cfg, "mirror_left", ["保留目录"]) is True
+    assert (
+        should_scan_destination_full(left_cfg, drive_right_cfg, "mirror_left", ["保留目录"])
+        is False
+    )
+    assert (
+        should_scan_destination_full(left_cfg, right_cfg, "backup_left_to_right", ["保留目录"])
+        is False
+    )
+
+    task = SyncTask(
+        name="Drive Selected -> Dedicated Dir Mirror",
+        left=left_cfg,
+        right=right_cfg,
+        default_strategy="mirror_left",
+        delete_policy="permanent",
+        selected_paths=["保留目录"],
+    )
+    left_ep = LocalEndpoint(task.left)
+    right_ep = LocalEndpoint(task.right)
+
+    items, _ = compare_endpoints(
+        left_ep,
+        right_ep,
+        task.ignore_patterns,
+        strategy="mirror_left",
+        selected_paths=task.selected_paths,
+        scan_destination_full=True,
+    )
+    res = execute_diff_items(task, left_ep, right_ep, items)
+    assert res.success is True
+    assert res.errors == []
+    assert (right / "保留目录" / "new.txt").read_text(encoding="utf-8") == "fresh data"
+    assert not (right / "保留目录" / "old_inside.txt").exists()
+    assert not (right / "以前存留目录").exists()
+    assert not (right / "旧散落文件.txt").exists()
+    assert not (right / "不选目录").exists()
+
+    # Partial-subtree safety: overriding one child to skip prevents whole-dir collapse delete
+    (right / "保留目录" / "partial_dir").mkdir()
+    (right / "保留目录" / "partial_dir" / "keep.txt").write_text("keep", encoding="utf-8")
+    (right / "保留目录" / "partial_dir" / "drop.txt").write_text("drop", encoding="utf-8")
+    items2, _ = compare_endpoints(
+        left_ep,
+        right_ep,
+        task.ignore_patterns,
+        strategy="mirror_left",
+        selected_paths=task.selected_paths,
+        scan_destination_full=True,
+    )
+    override_item_action(items2, "保留目录/partial_dir/keep.txt", "skip")
+    override_item_action(items2, "保留目录/partial_dir", "skip")
+    res2 = execute_diff_items(task, left_ep, right_ep, items2)
+    assert res2.success is True
+    assert (right / "保留目录" / "partial_dir" / "keep.txt").exists()
+    assert not (right / "保留目录" / "partial_dir" / "drop.txt").exists()

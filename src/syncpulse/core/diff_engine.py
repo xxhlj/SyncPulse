@@ -15,6 +15,7 @@ from syncpulse.core.models import (
     DiffAction,
     DiffItem,
     DiffStatus,
+    EndpointConfig,
     FileEntry,
     MovedHint,
     StrategyChoice,
@@ -289,6 +290,27 @@ def _detect_moved_items(
     return kept
 
 
+def should_scan_destination_full(
+    left_cfg: EndpointConfig,
+    right_cfg: EndpointConfig,
+    strategy: StrategyChoice,
+    selected_paths: list[str] | None,
+) -> bool:
+    """Return True when mirroring selected items from a drive into a dedicated target folder.
+
+    In that case, scanning the entire destination folder ensures leftover old files/folders
+    outside ``selected_paths`` are detected and cleaned up, while whole-drive destinations
+    (``target_kind == "drive"``) remain strictly protected.
+    """
+    if not selected_paths:
+        return False
+    if strategy == "mirror_left":
+        return left_cfg.target_kind == "drive" and right_cfg.target_kind == "directory"
+    if strategy == "mirror_right":
+        return right_cfg.target_kind == "drive" and left_cfg.target_kind == "directory"
+    return False
+
+
 def compare_endpoints(
     left_ep: SyncEndpoint,
     right_ep: SyncEndpoint,
@@ -299,16 +321,26 @@ def compare_endpoints(
     selected_paths: list[str] | None = None,
     baseline_paths: set[str] | None = None,
     detect_moves: bool = True,
+    scan_destination_full: bool = False,
 ) -> tuple[list[DiffItem], list[str]]:
     """Scan both endpoints concurrently, compare entries, and apply the initial strategy."""
     t0 = time.monotonic()
     compute_hash = compare_mode == "hash"
+    left_selected = selected_paths
+    right_selected = selected_paths
+    if scan_destination_full and selected_paths:
+        if strategy == "mirror_left":
+            right_selected = None
+        elif strategy == "mirror_right":
+            left_selected = None
+
     logger.info(
-        "开始扫描对比 | 模式=%s | 策略=%s | 移动检测=%s | 局部勾选=%d 项",
+        "开始扫描对比 | 模式=%s | 策略=%s | 移动检测=%s | 局部勾选=%d 项 | 目标全扫=%s",
         compare_mode,
         strategy,
         detect_moves,
         len(selected_paths or []),
+        scan_destination_full,
     )
     with ThreadPoolExecutor(max_workers=2) as pool:
         fut_left = pool.submit(
@@ -316,14 +348,14 @@ def compare_endpoints(
             ignore_patterns=ignore_patterns,
             compute_hash=compute_hash,
             cancel_event=cancel_event,
-            selected_paths=selected_paths,
+            selected_paths=left_selected,
         )
         fut_right = pool.submit(
             right_ep.scan,
             ignore_patterns=ignore_patterns,
             compute_hash=compute_hash,
             cancel_event=cancel_event,
-            selected_paths=selected_paths,
+            selected_paths=right_selected,
         )
         left_scan = fut_left.result()
         right_scan = fut_right.result()

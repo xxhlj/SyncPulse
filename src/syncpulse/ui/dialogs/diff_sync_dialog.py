@@ -32,6 +32,7 @@ from syncpulse.core.diff_engine import (
     compare_endpoints,
     override_folder_strategy,
     override_item_action,
+    should_scan_destination_full,
     summarize_plan,
 )
 from syncpulse.core.endpoints import create_endpoint
@@ -41,9 +42,11 @@ from syncpulse.core.models import (
     DiffAction,
     DiffItem,
     StrategyChoice,
+    SyncOperationRecord,
     SyncProgress,
     SyncResult,
     SyncTask,
+    utc_now_iso,
 )
 from syncpulse.storage.task_store import TaskStore
 from syncpulse.ui.theme import (
@@ -82,6 +85,12 @@ class _ScanWorker(QThread):
                 cancel_event=self._cancel_event,
                 selected_paths=self._task.selected_paths or None,
                 baseline_paths=self._baseline_paths,
+                scan_destination_full=should_scan_destination_full(
+                    self._task.left,
+                    self._task.right,
+                    self._task.default_strategy,
+                    self._task.selected_paths or None,
+                ),
             )
             self.finished_scan.emit(items, warnings)
         except Exception as exc:
@@ -151,10 +160,26 @@ class _FastMirrorWorker(QThread):
                 cancel_event=self._cancel_event,
                 selected_paths=self._task.selected_paths or None,
                 detect_moves=False,
+                scan_destination_full=should_scan_destination_full(
+                    self._task.left,
+                    self._task.right,
+                    self._task.default_strategy,
+                    self._task.selected_paths or None,
+                ),
             )
             self.fast_plan_ready.emit(items, warnings)
             if self._cancel_event.is_set():
-                self.finished_exec.emit(SyncResult(cancelled=True))
+                now = utc_now_iso()
+                self.finished_exec.emit(
+                    SyncResult(
+                        task_id=self._task.id,
+                        started_at=now,
+                        finished_at=now,
+                        success=False,
+                        cancelled=True,
+                        notes=["同步任务已被用户取消"],
+                    )
+                )
                 return
             result = execute_diff_items(
                 task=self._task,
@@ -203,6 +228,8 @@ class DiffSyncDialog(QDialog):
         self.task_store = task_store
         self._prompt_on_moves = prompt_on_moves
         self._fast_direct_mirror = fast_direct_mirror
+        self._view_mode: str = "diff"
+        self._last_result: SyncResult | None = None
         self._items: list[DiffItem] = []
         self._visible_items: list[DiffItem] = []
         self._warnings: list[str] = []
@@ -332,6 +359,36 @@ class DiffSyncDialog(QDialog):
         filter_row.addWidget(self.status_filter)
         filter_row.addWidget(self.search_edit)
         layout.addLayout(filter_row)
+
+        # Post-sync result filter bar (shown after sync finishes to inspect synced/deleted items)
+        self.result_filter_bar = QFrame()
+        self.result_filter_bar.setObjectName("SubCard")
+        rf_layout = QHBoxLayout(self.result_filter_bar)
+        rf_layout.setContentsMargins(12, 6, 12, 6)
+        rf_layout.setSpacing(8)
+        rf_title = QLabel("<b>本次同步执行明细：</b>")
+        self.result_filter_combo = QComboBox()
+        self.result_filter_combo.setMinimumWidth(190)
+        self.result_filter_combo.addItem("全部执行记录", "all")
+        self.result_filter_combo.addItem("已同步 / 复制", "copied")
+        self.result_filter_combo.addItem("已删除", "deleted")
+        self.result_filter_combo.addItem("已原地移动", "moved")
+        self.result_filter_combo.addItem("失败 / 异常", "failed")
+        self.result_filter_combo.currentIndexChanged.connect(self._refresh_result_table)
+
+        self.result_search_edit = QLineEdit()
+        self.result_search_edit.setPlaceholderText("搜索已同步或已删除的文件路径…")
+        self.result_search_edit.textChanged.connect(self._refresh_result_table)
+
+        self.result_count_label = QLabel("")
+        self.result_count_label.setObjectName("PageSubtitle")
+
+        rf_layout.addWidget(rf_title)
+        rf_layout.addWidget(self.result_filter_combo)
+        rf_layout.addWidget(self.result_search_edit, 1)
+        rf_layout.addWidget(self.result_count_label)
+        self.result_filter_bar.setVisible(False)
+        layout.addWidget(self.result_filter_bar)
 
         # Warnings banner (hidden when empty)
         self.warning_frame = QFrame()
@@ -519,6 +576,125 @@ class DiffSyncDialog(QDialog):
         self.progress_bar.setValue(0)
         self.progress_label.setText("快速比对完成，正在执行镜像同步…")
 
+    def _restore_diff_table_mode(self) -> None:
+        self._view_mode = "diff"
+        self.result_filter_bar.setVisible(False)
+        self.diff_only_check.setVisible(True)
+        self.status_filter.setVisible(True)
+        self.search_edit.setVisible(True)
+        self.table.clearContents()
+        self.table.setRowCount(0)
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(
+            ["相对路径", "左侧信息", "同步操作（可改选）", "右侧信息", "差异状态"]
+        )
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(2, 168)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+
+    def _show_execution_results(self, result: SyncResult) -> None:
+        """Display exact synced, moved, deleted, and failed operations in the main table."""
+        self._view_mode = "result"
+        self._last_result = result
+        self.diff_only_check.setVisible(False)
+        self.status_filter.setVisible(False)
+        self.search_edit.setVisible(False)
+        self.result_filter_bar.setVisible(True)
+
+        ops = result.operations
+        copied_n = sum(1 for o in ops if o.action in ("copy_left_to_right", "copy_right_to_left"))
+        deleted_n = sum(1 for o in ops if o.action in ("delete_left", "delete_right"))
+        moved_n = sum(
+            1 for o in ops if o.action in ("move_right_to_left_path", "move_left_to_right_path")
+        )
+        failed_n = sum(1 for o in ops if not o.success)
+
+        self.result_filter_combo.blockSignals(True)
+        self.result_filter_combo.clear()
+        self.result_filter_combo.addItem(f"全部执行记录 ({len(ops)})", "all")
+        self.result_filter_combo.addItem(f"已同步 / 复制 ({copied_n})", "copied")
+        self.result_filter_combo.addItem(f"已删除 ({deleted_n})", "deleted")
+        if moved_n:
+            self.result_filter_combo.addItem(f"已原地移动 ({moved_n})", "moved")
+        self.result_filter_combo.addItem(f"失败 / 异常 ({failed_n})", "failed")
+        self.result_filter_combo.setCurrentIndex(0)
+        self.result_filter_combo.blockSignals(False)
+        self._refresh_result_table()
+
+    def _refresh_result_table(self) -> None:
+        if self._view_mode != "result" or self._last_result is None:
+            return
+        cat = str(self.result_filter_combo.currentData() or "all")
+        kw = self.result_search_edit.text().strip().lower()
+
+        filtered: list[SyncOperationRecord] = []
+        for op in self._last_result.operations:
+            if cat == "copied" and op.action not in ("copy_left_to_right", "copy_right_to_left"):
+                continue
+            if cat == "deleted" and op.action not in ("delete_left", "delete_right"):
+                continue
+            if cat == "moved" and op.action not in (
+                "move_right_to_left_path",
+                "move_left_to_right_path",
+            ):
+                continue
+            if cat == "failed" and op.success:
+                continue
+            if kw and kw not in op.display_name.lower() and kw not in op.detail.lower():
+                continue
+            filtered.append(op)
+
+        self.table.clearContents()
+        self.table.setRowCount(0)
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(
+            ["相对路径", "执行操作", "大小", "执行结果", "详情 / 说明"]
+        )
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+
+        self.table.setRowCount(len(filtered))
+        for row, op in enumerate(filtered):
+            path_text = f"[目录] {op.display_name}" if op.is_dir else op.display_name
+            p_item = QTableWidgetItem(path_text)
+            p_item.setToolTip(op.display_name)
+            self.table.setItem(row, 0, p_item)
+
+            act_item = QTableWidgetItem(ACTION_LABELS.get(op.action, op.action))
+            if op.action in ("delete_left", "delete_right"):
+                act_item.setForeground(QColor("#DC2626"))
+            elif op.action in ("move_right_to_left_path", "move_left_to_right_path"):
+                act_item.setForeground(QColor("#7C3AED"))
+            else:
+                act_item.setForeground(QColor("#2563EB"))
+            self.table.setItem(row, 1, act_item)
+
+            size_text = "目录" if op.is_dir else format_bytes(op.size)
+            s_item = QTableWidgetItem(size_text)
+            s_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self.table.setItem(row, 2, s_item)
+
+            res_item = QTableWidgetItem("成功" if op.success else "失败")
+            res_item.setForeground(QColor("#15803D" if op.success else "#DC2626"))
+            self.table.setItem(row, 3, res_item)
+
+            d_item = QTableWidgetItem(op.detail or "—")
+            d_item.setToolTip(op.detail or "")
+            if not op.success:
+                d_item.setForeground(QColor("#B91C1C"))
+            self.table.setItem(row, 4, d_item)
+
+        trunc_note = "（仅展示前 2,000 条明细）" if self._last_result.operations_truncated else ""
+        self.result_count_label.setText(f"显示 {len(filtered)} 项{trunc_note}")
+
     def _on_fast_mirror_finished(self, result: SyncResult) -> None:
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100 if result.success else self.progress_bar.value())
@@ -528,9 +704,12 @@ class DiffSyncDialog(QDialog):
         if latest is not None:
             self.task = latest
         self._set_busy(False)
+        self._show_execution_results(result)
         self.sync_completed.emit(result)
 
         lines = [result.summary_text()]
+        if result.operations_truncated:
+            lines.append("明细列表展示前 2,000 条（完整统计见上方汇总，已自动保存至「同步记录」）。")
         if result.notes:
             lines.append("备注：" + "；".join(result.notes[:3]))
         if result.errors:
@@ -540,7 +719,7 @@ class DiffSyncDialog(QDialog):
             level = "info"
         else:
             level = "success"
-        lines.append("如需查看逐文件差异清单，可点击右上角「重新扫描」。")
+        lines.append("上方列表已展示本次同步与删除明细；如需重新核对差异，可点击右上角「重新扫描」。")
         self._show_result_banner("\n".join(lines), level=level)
 
     def _on_fast_mirror_failed(self, error: str) -> None:
@@ -559,6 +738,7 @@ class DiffSyncDialog(QDialog):
         if self.is_busy():
             return
         self._cancel_event.clear()
+        self._restore_diff_table_mode()
         self.result_banner.setVisible(False)
         self.progress_bar.setRange(0, 0)
         self._set_busy(True, "正在扫描并对比双端数据…")
@@ -623,13 +803,14 @@ class DiffSyncDialog(QDialog):
         QMessageBox.critical(self, "扫描失败", f"无法完成对比：{error}")
 
     def _apply_global_strategy(self, strategy: StrategyChoice) -> None:
-        if not self._items:
+        if self._view_mode != "diff" or not self._items:
             return
         apply_strategy(self._items, strategy)
         self._refresh_table()
 
     def load_items_for_test(self, items: list[DiffItem], warnings: list[str] | None = None) -> None:
         """Populate diff items directly (used for unit/UI smoke tests)."""
+        self._restore_diff_table_mode()
         self._items = items
         self._warnings = warnings or []
         self._set_busy(False)
@@ -756,6 +937,8 @@ class DiffSyncDialog(QDialog):
         return None if parent in ("", ".") else parent
 
     def _show_folder_batch_menu(self) -> None:
+        if self._view_mode != "diff":
+            return
         row = self.table.currentRow()
         if row < 0 or row >= len(self._visible_items):
             QMessageBox.information(self, "提示", "请先在表格中选中任意一行目录或目录下的文件。")
@@ -768,6 +951,8 @@ class DiffSyncDialog(QDialog):
         menu.exec(self.btn_folder_batch.mapToGlobal(self.btn_folder_batch.rect().bottomLeft()))
 
     def _on_context_menu(self, pos) -> None:
+        if self._view_mode != "diff":
+            return
         index = self.table.indexAt(pos)
         if not index.isValid():
             return
@@ -831,7 +1016,7 @@ class DiffSyncDialog(QDialog):
         )
         self.plan_label.setText("计划：" + " | ".join(plan_parts))
         busy = self.is_busy()
-        self.btn_execute.setEnabled(not busy and total_ops > 0)
+        self.btn_execute.setEnabled(not busy and self._view_mode == "diff" and total_ops > 0)
 
     def _on_execute_clicked(self) -> None:
         summary = summarize_plan(self._items)
@@ -892,17 +1077,23 @@ class DiffSyncDialog(QDialog):
         if latest is not None:
             self.task = latest
         self._set_busy(False)
+        self._show_execution_results(result)
         self.sync_completed.emit(result)
 
-        details = result.summary_text()
+        lines = [result.summary_text()]
+        if result.operations_truncated:
+            lines.append("明细列表展示前 2,000 条（完整统计见上方汇总，已自动保存至「同步记录」）。")
         if result.notes:
-            details += "\n\n备注：\n" + "\n".join(result.notes[:5])
+            lines.append("备注：" + "；".join(result.notes[:3]))
         if result.errors:
-            details += "\n\n错误：\n" + "\n".join(result.errors[:5])
-            QMessageBox.warning(self, "同步完成（含警告/错误）", details)
+            lines.append("错误：" + "；".join(result.errors[:3]))
+            level = "warning"
+        elif result.cancelled:
+            level = "info"
         else:
-            QMessageBox.information(self, "同步完成", details)
-        self.start_scan()
+            level = "success"
+        lines.append("上方列表已展示本次同步与删除明细；如需重新核对差异，可点击右上角「重新扫描」。")
+        self._show_result_banner("\n".join(lines), level=level)
 
     def _on_exec_failed(self, error: str) -> None:
         logger.error("同步执行异常 | 任务=%s | 错误=%s", self.task.name, error)
